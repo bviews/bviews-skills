@@ -89,6 +89,8 @@ Claude 会跑脚本、把每天的交付说明写进 `~/.dev-hours/<工作区>/s
 | 每日明细 | 一行一个「日期 × 项目」：工时、成本、当天实际的工作时段、交付了什么、相关 issue/PR 链接 |
 | 对账单 | 工时 × 时薪，时薪是可编辑单元格，金额是活的公式，客户能自己看总额怎么来的 |
 
+![每日明细 sheet](docs/screenshots/workbook-daily.zh.png)
+
 ### 配置
 
 跟个人和客户相关的东西全在配置文件里，代码里没有硬编码。把 [`skills/dev-hours/config.example.json`](skills/dev-hours/config.example.json) 复制成 `~/.dev-hours/config.json`（全局），或者放到项目目录下叫 `.dev-hours.json`（一个客户一份）：

@@ -58,6 +58,16 @@ def _fmt_tok(n):
     return str(int(n))
 
 
+def _print_setup(ws):
+    """Landscape, scaled to one page wide, header row repeated -- so printing the
+    sheet or saving it as PDF gives the client something readable."""
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_options.horizontalCentered = True
+
+
 def _table(ws, row, headers, widths=None):
     """Write a header row, return the next row index."""
     for i, h in enumerate(headers, start=1):
@@ -146,6 +156,7 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
     ws = wb.active
     ws.title = t('x.sheet.summary', lang)
     ws.sheet_view.showGridLines = False
+    _print_setup(ws)
     ws.column_dimensions['A'].width = 30
     for col in 'BCDEFG':
         ws.column_dimensions[col].width = 14
@@ -230,11 +241,17 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
     # ---------- Daily ----------
     ws = wb.create_sheet(t('x.sheet.daily', lang))
     ws.sheet_view.showGridLines = False
+    _print_setup(ws)
+    ws.print_title_rows = '1:1'
     headers = [t('r.col.date', lang), t('r.col.weekday', lang), t('r.col.project', lang),
                t('r.col.agent_sum', lang), t('r.col.agent_dedup', lang), t('r.col.user', lang),
                t('r.col.total', lang), t('r.col.cost', lang), t('r.col.slots', lang),
                t('r.col.slots_user', lang), t('r.col.delivered', lang), t('r.col.refs', lang)]
-    r = _table(ws, 1, headers, widths=[12, 8, 24, 12, 13, 10, 12, 10, 26, 26, 60, 30])
+    NUMERIC_COLS = {4, 5, 6, 7, 8}   # hours and cost; everything else reads as text
+    r = _table(ws, 1, headers, widths=[12, 8, 24, 12, 13, 10, 12, 13, 28, 28, 60, 16])
+    for col in range(1, len(headers) + 1):
+        if col not in NUMERIC_COLS:
+            ws.cell(row=1, column=col).alignment = Alignment(horizontal='left', vertical='center')
     dfmts = [None, None, None, HOURS_FMT, HOURS_FMT, HOURS_FMT, HOURS_FMT, money,
              None, None, None, None]
     for day in sorted(days):
@@ -242,20 +259,29 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
         for p in sorted(days[day], key=lambda p: -days[day][p].get('total_hours', 0)):
             v = days[day][p]
             sm = (summaries or {}).get(day, {}).get(p) or {}
-            refs = ' '.join(f'{label}: {url}' for label, url in sm.get('refs', []))
+            refs = sm.get('refs', [])
             r = _row(ws, r, [day, weekday, _pname(p, scope, lang),
                              v['agent_hours'], v.get('agent_hours_dedup', v['agent_hours']),
                              v['user_hours'], v.get('total_hours', 0), v['cost_usd'],
                              ' '.join(v.get('agent_slots', [])), ' '.join(v.get('user_slots', [])),
-                             sm.get('s', ''), refs], dfmts)
-            for col in (9, 10, 11, 12):
-                ws.cell(row=r - 1, column=col).alignment = Alignment(wrap_text=True, vertical='top')
+                             sm.get('s', ''), ' '.join(label for label, _ in refs)], dfmts)
+            # keep every cell in the row aligned to the top: the wrapped columns
+            # are several lines tall and the numbers would otherwise float down
+            for col in range(1, len(headers) + 1):
+                cell = ws.cell(row=r - 1, column=col)
+                cell.alignment = Alignment(wrap_text=col >= 9, vertical='top',
+                                           horizontal='right' if col in NUMERIC_COLS else 'left')
+            if refs:
+                link = ws.cell(row=r - 1, column=12)
+                link.hyperlink = refs[0][1]   # the label carries the link
+                link.font = Font(color=ACCENT, underline='single')
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{r - 1}'
 
     # ---------- Invoice ----------
     ws = wb.create_sheet(t('x.sheet.invoice', lang))
     ws.sheet_view.showGridLines = False
+    _print_setup(ws)
     ws.column_dimensions['A'].width = 34
     for col in 'BCD':
         ws.column_dimensions[col].width = 16

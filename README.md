@@ -102,6 +102,8 @@ it reuses the notes it already wrote instead of re-deriving them.
 | Daily | One row per day and project: hours, cost, the actual working blocks, what was delivered, links to the issues or PRs. |
 | Invoice | Hours × an hourly rate in an editable cell, as live formulas — the client can see how the total is built. |
 
+![Daily sheet of the workbook](docs/screenshots/workbook-daily.png)
+
 ### Configuration
 
 Everything personal lives in a config file, not in the code. Copy
