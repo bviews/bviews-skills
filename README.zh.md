@@ -28,7 +28,7 @@
 npx skills add bviews/bviews-skills
 ```
 
-装到你正在用的 Agent 里，全局或当前项目都行。
+装到你正在用的 Agent 里——Claude Code、Cursor、Codex 都支持。加 `-g` 就是装成全局的，不用每个项目装一遍。
 
 ### 方式二：Claude Code 插件市场
 

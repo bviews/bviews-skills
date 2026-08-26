@@ -34,7 +34,8 @@ with a note on what was delivered each day.
 npx skills add bviews/bviews-skills
 ```
 
-Installs into whichever agent you are using, globally or for the current project.
+Installs into whichever agent you are using — Claude Code, Cursor, Codex and the
+rest. Add `-g` to install it once for every project instead of just this one.
 
 ### Option 2 — Claude Code plugin marketplace
 
