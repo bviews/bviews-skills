@@ -72,19 +72,22 @@ td.viz { width:30% }
 .day h3 { margin:0; font-size:15px }
 .day .wd { color:var(--muted); font-weight:400; font-size:13px }
 .day-sum { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums }
-.axis { position:relative; height:16px; margin:10px 0 2px; font-size:10px; color:var(--muted);
+.axis { position:relative; height:14px; margin:14px 0 0; font-size:10px; color:var(--muted);
   font-family:ui-monospace,Menlo,monospace }
 .axis span { position:absolute; transform:translateX(-50%) }
-.day-proj { margin-top:10px }
+.day-proj { margin-top:12px }
 .dp-head { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:13px }
 .dp-name { font-weight:600 }
 .dp-nums { color:var(--muted); font-variant-numeric:tabular-nums }
 .dp-nums b { color:var(--ink); font-weight:600 }
-.tl { margin-top:4px }
+.tl { position:relative; margin-top:5px }
+.gl-layer { position:absolute; inset:0; pointer-events:none }
+.gl { position:absolute; top:0; bottom:0; width:1px; background:var(--line) }
+.gl:first-child, .gl:last-child { background:transparent }
 .tl-row { position:relative; height:9px; margin:2px 0; background:linear-gradient(var(--bg),var(--bg)); border-radius:2px }
-.tl-row:first-child .tl-seg { background:var(--teal) }
-.tl-row:last-child .tl-seg { background:var(--amber) }
 .tl-seg { position:absolute; top:0; bottom:0; border-radius:2px }
+.tl-seg.agent { background:var(--teal) }
+.tl-seg.user { background:var(--amber) }
 .dp-summary { font-size:13px; line-height:1.7; margin-top:6px; max-width:72em }
 .dp-summary .refs { margin-left:6px }
 .ref { display:inline-block; font-size:11px; font-family:ui-monospace,Menlo,monospace;
@@ -180,6 +183,13 @@ def render(data, summaries, lang=None):
         return (f'<div class="bar"><span class="seg agent" style="width:{f1(a/scale*100)}%"></span>'
                 f'<span class="seg user" style="width:{f1(u/scale*100)}%"></span></div>')
 
+    # The hour marks are drawn twice: as labels in the axis row, and as gridlines
+    # behind every set of bars, so a bar's position can be read off the axis even
+    # though other lines sit between them.
+    tick_hours = list(range(tmin, tmax + 1, 2))
+    gridlines = ''.join(f'<span class="gl" style="left:{(h-tmin)/span*100:.2f}%"></span>'
+                        for h in tick_hours)
+
     def slots_html(v):
         rows = ''
         for key, cls in (('agent_slots', 'agent'), ('user_slots', 'user')):
@@ -190,7 +200,7 @@ def render(data, summaries, lang=None):
                 w = max((_hm(b) - _hm(a)) / span * 100, 0.35)
                 segs += f'<span class="tl-seg {cls}" style="left:{left:.2f}%;width:{w:.2f}%" title="{s}"></span>'
             rows += f'<div class="tl-row">{segs}</div>'
-        return f'<div class="tl">{rows}</div>'
+        return f'<div class="tl"><div class="gl-layer">{gridlines}</div>{rows}</div>'
 
     pmax = max((v['a'] + v['u'] for v in proj.values()), default=1) or 1
     proj_rows = ''
@@ -228,8 +238,19 @@ def render(data, summaries, lang=None):
                       f'<td class="n">{f1(v["u"])}</td><td class="n strong">{f1(v["t"])}</td>'
                       f'<td class="n">{sym}{v["c"]:,.0f}</td></tr>')
 
-    ticks = ''.join(f'<span style="left:{(h-tmin)/span*100:.2f}%">{h:02d}</span>'
-                    for h in range(tmin, tmax + 1, 2))
+    # The first and last labels are pinned to the edges instead of being centred
+    # on their gridline, otherwise half of each hangs outside the card.
+    def tick(h, i):
+        pos = (h - tmin) / span * 100
+        if i == 0:
+            edge = 'left:0;transform:none'
+        elif i == len(tick_hours) - 1:
+            edge = 'right:0;transform:none'
+        else:
+            edge = f'left:{pos:.2f}%'
+        return f'<span style="{edge}">{h:02d}</span>'
+
+    ticks = ''.join(tick(h, i) for i, h in enumerate(tick_hours))
 
     day_cards = ''
     for day in sorted(days, reverse=True):
@@ -255,21 +276,28 @@ def render(data, summaries, lang=None):
                     for label, u in sm.get('refs', []))
                 summary_html = (f'<div class="dp-summary">{html.escape(sm["s"])}'
                                 + (f'<span class="refs">{refs}</span>' if refs else '') + '</div>')
-            body += (f'<div class="day-proj"><div class="dp-head"><span class="dp-name">{html.escape(pname(p))}</span>'
-                     f'<span class="dp-nums">{t("r.legend.agent", lang)} <b>{f1(v["agent_hours"])}h</b>'
-                     f' ({t("r.dedup", lang)} '
-                     f'<b>{f1(v.get("agent_hours_dedup", v["agent_hours"]))}h</b>)'
-                     f' / {t("r.card.user", lang)} <b>{f1(v["user_hours"])}h</b>'
-                     f' / {t("r.card.total", lang)} <b>{f1(v.get("total_hours", 0))}h</b>'
-                     f' / <b>{sym}{v["cost_usd"]:,.0f}</b></span></div>'
-                     f'{slots_html(v)}{summary_html}'
+            # On a single-project day the project numbers would repeat the day
+            # header word for word, so only the name is shown.
+            nums = '' if len(projs) == 1 else (
+                f'<span class="dp-nums">{t("r.legend.agent", lang)} <b>{f1(v["agent_hours"])}h</b>'
+                f' ({t("r.dedup", lang)} '
+                f'<b>{f1(v.get("agent_hours_dedup", v["agent_hours"]))}h</b>)'
+                f' / {t("r.card.user", lang)} <b>{f1(v["user_hours"])}h</b>'
+                f' / {t("r.card.total", lang)} <b>{f1(v.get("total_hours", 0))}h</b>'
+                f' / <b>{sym}{v["cost_usd"]:,.0f}</b></span>')
+            # The hour scale goes directly above the first set of bars it labels;
+            # the gridlines carry it down through the projects below.
+            axis = f'<div class="axis">{ticks}</div>' if not body else ''
+            body += (f'<div class="day-proj"><div class="dp-head">'
+                     f'<span class="dp-name">{html.escape(pname(p))}</span>{nums}</div>'
+                     f'{axis}{slots_html(v)}{summary_html}'
                      + (f'<div class="dp-models">{models}</div>' if models else '') + '</div>')
         day_cards += (f'<section class="day"><header><h3>{day} <span class="wd">{wd(day)}</span></h3>'
                       f'<span class="day-sum">{t("r.legend.agent", lang)} {f1(da)}h'
                       f' ({t("r.dedup", lang)} {f1(ddp)}h)'
                       f' · {t("r.card.user", lang)} {f1(du)}h'
                       f' · {t("r.card.total", lang)} {f1(dt_)}h · {sym}{dc:,.0f}</span></header>'
-                      f'<div class="axis">{ticks}</div>{body}</section>')
+                      f'{body}</section>')
 
     now = os.environ.get('DEV_HOURS_NOW') or datetime.now().strftime('%Y-%m-%d %H:%M')
     first, last = (min(days), max(days)) if days else ('', '')
