@@ -1,7 +1,8 @@
 {
   "_comment": "Copy to ~/.dev-hours/config.json (global) or .dev-hours.json in a project directory (per client). Every key is optional; anything you leave out falls back to the defaults in scripts/config.py.",
 
-  "lang": "auto",
+  "_comment_lang": "zh (default) | en | auto (follow the shell locale). Pinning it here also stops the skill from following the language of the conversation.",
+  "lang": "zh",
   "timezone": 8,
 
   "client": "Acme Inc.",

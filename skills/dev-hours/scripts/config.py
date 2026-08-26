@@ -16,8 +16,11 @@ import json
 import os
 
 DEFAULTS = {
-    # 'auto' picks zh when the shell locale looks Chinese, otherwise en.
-    'lang': 'auto',
+    # Output language. Precedence: --lang > this config > 'zh'.
+    # When invoked through the skill and nothing is pinned here, Claude passes
+    # --lang for the language of the conversation. 'auto' reads the shell locale
+    # instead: zh when it looks Chinese, otherwise en.
+    'lang': 'zh',
     # Hours east of UTC used to split the data into days. 8 = China Standard Time.
     'timezone': 8,
     # Shown on the report and used for the invoice sheet.
@@ -104,8 +107,10 @@ def load_config(explicit=None, data_dir=None):
 
 
 def resolve_lang(lang):
-    """Turn 'auto' into a concrete language code."""
+    """Turn 'auto' (or a missing value) into a concrete language code."""
     if lang and lang != 'auto':
         return lang
+    if not lang:
+        return DEFAULTS['lang']
     env = (os.environ.get('LC_ALL') or os.environ.get('LANG') or '').lower()
     return 'zh' if ('zh' in env or 'cn' in env) else 'en'

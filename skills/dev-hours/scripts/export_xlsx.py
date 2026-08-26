@@ -121,7 +121,7 @@ def _aggregate(data):
 
 def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_symbol=None):
     cfg = data.get('config', {})
-    lang = resolve_lang(lang or cfg.get('lang') or 'auto')
+    lang = resolve_lang(lang or cfg.get('lang'))
     rate = cfg.get('rate', 0) if rate is None else rate
     sym = currency_symbol or cfg.get('currency_symbol') or '$'
     money = f'"{sym}"#,##0.00'

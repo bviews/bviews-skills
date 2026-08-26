@@ -225,7 +225,9 @@ def build_parser():
     ap.add_argument('--data-dir', default=os.path.expanduser('~/.dev-hours'),
                     help='local data directory for the cache and summaries')
     ap.add_argument('--config', help='path to a config file (see config.example.json)')
-    ap.add_argument('--lang', choices=['auto', 'en', 'zh'], help='output language')
+    ap.add_argument('--lang', choices=['auto', 'en', 'zh'],
+                    help="output language (default: zh, or the config's lang; "
+                         "'auto' follows the shell locale)")
     ap.add_argument('--rate', type=float, help='hourly rate for the Excel invoice sheet')
     ap.add_argument('--currency', help='currency code for the Excel invoice sheet, e.g. EUR')
     ap.add_argument('--client', help='client name to print on the report')

@@ -24,7 +24,7 @@ per project — plus a note on what was delivered each day.
 ![Sample report](docs/screenshots/report.png)
 
 *(A [sample report](examples/report.html) and [workbook](examples/hours.xlsx)
-built from made-up data live in [`examples/`](examples).)*
+built from made-up data live in [`examples/`](examples), in English and Chinese.)*
 
 ### Four numbers, because "how long" has more than one honest answer
 
@@ -55,6 +55,10 @@ python3 ~/bviews-skills/skills/dev-hours/scripts/dev_hours.py --since 2026-03-01
 
 The directory you run it in is the scope: that directory and everything under it.
 Run it in `~/work/acme` and you measure the Acme engagement, nothing else.
+
+Output is in Chinese by default — add `--lang en` for English, or set `lang` in the
+config once. Asked through the skill, Claude follows whichever language you are
+talking to it in unless the config pins one.
 
 ```bash
 # an Excel timesheet plus an invoice sheet at 85/hour
@@ -108,7 +112,7 @@ Everything personal lives in a config file, not in the code. Copy
 ```json
 {
   "lang": "en",
-  "timezone": 8,
+  "timezone": 0,
   "client": "Acme Inc.",
   "currency": "USD",
   "rate": 85,
@@ -116,6 +120,9 @@ Everything personal lives in a config file, not in the code. Copy
   "thresholds": { "agent_gap_max": 600, "user_gap_max": 900 }
 }
 ```
+
+`lang` accepts `zh` (the default), `en`, or `auto` to follow the shell locale.
+Pinning it here also stops the skill from following the conversation.
 
 `thresholds` is where you tune the counting to how you actually work — long build
 waits, a slower typist, a different idea of when a session counts as parked. Keep

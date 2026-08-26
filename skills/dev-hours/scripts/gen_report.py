@@ -122,7 +122,7 @@ def _hm(hhmm):
 
 def render(data, summaries, lang=None):
     cfg = data.get('config', {})
-    lang = resolve_lang(lang or cfg.get('lang') or 'auto')
+    lang = resolve_lang(lang or cfg.get('lang'))
     sym = cfg.get('currency_symbol') or '$'
     scope = data.get('scope', '')
     title = (cfg.get('report_title') or '').replace('{scope}', scope) or t('r.title', lang, scope=scope)

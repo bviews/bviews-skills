@@ -158,6 +158,16 @@ class DevHoursTest(unittest.TestCase):
         d = self.run_cli('--prune-missing')
         self.assertEqual(d['days'], {})
 
+    def test_language_defaults_to_chinese_and_flags_win(self):
+        self.session('api', 'a.jsonl', [human(ts(), 'go'), agent(ts(minutes=2))])
+        self.assertEqual(self.run_cli()['config']['lang'], 'zh')
+        self.assertEqual(self.run_cli('--lang', 'en')['config']['lang'], 'en')
+        cfg = os.path.join(self.tmp.name, 'lang.json')
+        with open(cfg, 'w') as f:
+            json.dump({'lang': 'en'}, f)
+        self.assertEqual(self.run_cli('--config', cfg)['config']['lang'], 'en')
+        self.assertEqual(self.run_cli('--config', cfg, '--lang', 'zh')['config']['lang'], 'zh')
+
     def test_config_thresholds_change_the_result(self):
         self.session('api', 'a.jsonl', [
             human(ts(), 'go'),

@@ -16,9 +16,9 @@
 
 转录里其实都记着。每条消息、每个工具返回都带时间戳。dev-hours 把它们读出来，按天、按项目算成数字，再顺手把当天交付了什么写清楚。
 
-![报告样例](docs/screenshots/report.png)
+![报告样例](docs/screenshots/report.zh.png)
 
-用假数据生成的[样例报告](examples/report.html)和[样例表格](examples/hours.xlsx)放在 [`examples/`](examples) 里。
+用假数据生成的[样例报告](examples/report.zh.html)和[样例表格](examples/hours.zh.xlsx)放在 [`examples/`](examples) 里，同目录下还有英文版。
 
 ### 四个数，因为"花了多久"本来就不止一个答案
 
@@ -42,7 +42,7 @@
 ```bash
 git clone https://github.com/bviews/bviews-skills.git
 cd <你要统计的项目目录>
-python3 ~/bviews-skills/skills/dev-hours/scripts/dev_hours.py --since 2026-03-01 --slots --lang zh
+python3 ~/bviews-skills/skills/dev-hours/scripts/dev_hours.py --since 2026-03-01 --slots
 ```
 
 在哪个目录跑就统计哪个目录：当前目录连同它下面所有子目录的 session。在 `~/work/acme` 下跑，出来的就只有 Acme 这摊活。
@@ -58,7 +58,7 @@ python3 .../dev_hours.py --since 2026-03-01 --html 三月.html
 python3 .../dev_hours.py --since 2026-03-01 --json > 三月.json
 ```
 
-配置里写上 `"lang": "zh"` 就不用每次带 `--lang`。
+输出默认中文，要英文版加 `--lang en`。当成 skill 用的时候，配置里没写死 `lang` 的话，Claude 会跟着你跟它说话的语言走。
 
 ### 当成 Claude Code skill 用
 
@@ -104,6 +104,8 @@ Claude 会跑脚本、把每天的交付说明写进 `~/.dev-hours/<工作区>/s
   "thresholds": { "agent_gap_max": 600, "user_gap_max": 900 }
 }
 ```
+
+`lang` 可以填 `zh`（默认）、`en`，或者 `auto`（跟系统 locale）。这里写死了，skill 就不再跟对话语言走。
 
 `thresholds` 是按自己的干活方式调的：构建等得久、打字慢、对"这会话算挂起了"的判断不一样，都在这里改。同一个项目周期里别来回改，改了历史数字也跟着变。
 

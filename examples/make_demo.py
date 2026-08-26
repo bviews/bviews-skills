@@ -38,6 +38,21 @@ DELIVERIES = {
 }
 MODELS = ['claude-fable-5', 'claude-sonnet-5']
 
+# The Chinese sample is the same data with the client-facing text swapped.
+ZH_PROJECTS = {'storefront': '商城前台', 'billing-api': '计费服务', 'ops-dashboard': '运营后台'}
+ZH_DELIVERIES = {
+    'Checkout now keeps the cart when a payment is declined.': '支付失败后购物车不再被清空，用户可以直接重试。',
+    'Product search rewritten; results come back in under 200 ms.': '商品搜索重做，结果 200 毫秒内返回。',
+    'Mobile navigation reworked after the usability findings.': '按可用性测试的结论重做了移动端导航。',
+    'Invoices can be issued per subscription period.': '发票支持按订阅周期开具。',
+    'Fixed the double charge on plan upgrades made in the same billing cycle.':
+        '修复同一账期内升级套餐会重复扣款的问题。',
+    'Dunning emails retried on a schedule instead of failing silently.':
+        '催款邮件改为按计划重试，不再失败了没人知道。',
+    'Live order queue with per-warehouse filtering.': '实时订单队列上线，可按仓库筛选。',
+    'Alerting wired up for stuck shipments.': '物流卡单接上了告警。',
+}
+
 
 def main():
     # fixed clock so the committed sample files are reproducible
@@ -108,7 +123,19 @@ def main():
         json.dump(summaries, f, indent=1, ensure_ascii=False)
     write_report(data, summaries, os.path.join(HERE, 'report.html'))
     write_workbook(data, summaries, os.path.join(HERE, 'hours.xlsx'))
-    print('wrote demo.json, demo-summaries.json, report.html, hours.xlsx')
+
+    zh = json.loads(json.dumps(data))
+    zh['pricing_source'] = '在线(LiteLLM 最新)'
+    zh['config'].update({'lang': 'zh', 'currency': 'CNY', 'currency_symbol': '¥',
+                         'rate': 600, 'client': '北风商贸'})
+    zh['days'] = {day: {ZH_PROJECTS[p]: v for p, v in projs.items()}
+                  for day, projs in zh['days'].items()}
+    zh_summaries = {day: {ZH_PROJECTS[p]: {'s': ZH_DELIVERIES[v['s']], 'refs': v['refs']}
+                          for p, v in projs.items()}
+                    for day, projs in summaries.items()}
+    write_report(zh, zh_summaries, os.path.join(HERE, 'report.zh.html'))
+    write_workbook(zh, zh_summaries, os.path.join(HERE, 'hours.zh.xlsx'))
+    print('wrote demo.json, demo-summaries.json, report[.zh].html, hours[.zh].xlsx')
 
 
 if __name__ == '__main__':

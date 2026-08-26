@@ -39,6 +39,20 @@ Counts real working time from the Claude Code session transcripts under
   it before writing summaries; it tells you which repo an issue number belongs to
   and which language to write in.
 
+## Language
+
+The scripts default to Chinese (`zh`). Match the deliverable to the person
+receiving it:
+
+- The config file pins `lang` → use it as is, pass no `--lang`.
+- No `lang` in the config (or no config at all) → pass `--lang` for **the language
+  this conversation is in**: `--lang zh` when the user writes Chinese, `--lang en`
+  when they write English.
+- The user names a language for this report ("给客户出英文的") → that wins over both.
+
+Write the daily summaries in the same language, so the report and the notes
+inside it do not disagree.
+
 ## Steps
 
 1. Resolve the dates (`today` / `yesterday` / `week` → `YYYY-MM-DD` via `date`).
@@ -84,8 +98,7 @@ Counts real working time from the Claude Code session transcripts under
    - One to three bullets per project per day. Ignore greetings and pure
      acknowledgements. `[command] xxx` marks a slash command: a hint about what
      happened that day, never a summary line.
-   - Write in the configured language (`lang`), defaulting to the language the
-     user is talking to you in.
+   - Write them in the language decided above.
 
 5. Deliverables, when asked for one:
 
@@ -137,7 +150,7 @@ Counts real working time from the Claude Code session transcripts under
 | `--xlsx PATH` | Excel workbook: summary, daily timesheet, invoice |
 | `--html PATH` | standalone HTML report |
 | `--rate N` / `--currency X` | invoice rate and currency |
-| `--lang en\|zh` | output language |
+| `--lang en\|zh` | output language (default `zh`; see **Language** above) |
 | `--client NAME` / `--title TEXT` | what the report says at the top |
 | `--no-cache` | recompute from what is on disk (loses pruned history — see attribution.md) |
 | `--prune-missing` | **destructive**: drop archived sessions from the cache |
