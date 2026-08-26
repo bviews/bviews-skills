@@ -1,0 +1,21 @@
+{
+  "name": "bviews-skills",
+  "owner": {
+    "name": "bviews"
+  },
+  "metadata": {
+    "description": "Skills for people who ship with Claude Code and have to account for it",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "dev-hours",
+      "description": "Measure development hours and token cost from Claude Code session transcripts, and produce client-ready timesheets",
+      "source": "./",
+      "strict": true,
+      "skills": [
+        "./skills/dev-hours"
+      ]
+    }
+  ]
+}

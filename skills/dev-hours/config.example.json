@@ -1,0 +1,30 @@
+{
+  "_comment": "Copy to ~/.dev-hours/config.json (global) or .dev-hours.json in a project directory (per client). Every key is optional; anything you leave out falls back to the defaults in scripts/config.py.",
+
+  "lang": "auto",
+  "timezone": 8,
+
+  "client": "Acme Inc.",
+  "report_title": "{scope} development hours",
+  "currency": "USD",
+  "currency_symbol": null,
+  "rate": 85,
+
+  "issue_repos": {
+    "default_owner": "your-github-org",
+    "map": {
+      "billing-frontend": "your-github-org/billing-web",
+      "ops-tools": "another-org/ops"
+    }
+  },
+
+  "thresholds": {
+    "agent_gap_max": 600,
+    "user_gap_max": 900,
+    "user_away_credit": 180,
+    "typing_speed": 0.75,
+    "typing_min": 30,
+    "typing_max": 480,
+    "slot_merge_gap": 900
+  }
+}

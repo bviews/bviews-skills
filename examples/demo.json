@@ -1,0 +1,485 @@
+{
+ "scope": "Northwind",
+ "since": "2026-03-02",
+ "until": "2026-03-13",
+ "pricing_source": "live (latest LiteLLM table)",
+ "archived_sessions": 0,
+ "config": {
+  "lang": "en",
+  "currency": "USD",
+  "currency_symbol": "$",
+  "rate": 85,
+  "client": "Northwind Traders",
+  "report_title": "",
+  "timezone": 8,
+  "thresholds": {
+   "agent_gap_max": 600,
+   "user_gap_max": 900
+  }
+ },
+ "day_agent_dedup_hours": {
+  "2026-03-02": 1.62,
+  "2026-03-03": 5.6,
+  "2026-03-04": 4.26,
+  "2026-03-05": 1.26,
+  "2026-03-06": 3.22,
+  "2026-03-09": 1.64,
+  "2026-03-10": 3.92,
+  "2026-03-11": 2.5,
+  "2026-03-12": 3.85,
+  "2026-03-13": 1.14
+ },
+ "day_total_hours": {
+  "2026-03-02": 3.9,
+  "2026-03-03": 8.81,
+  "2026-03-04": 6.59,
+  "2026-03-05": 2.17,
+  "2026-03-06": 4.36,
+  "2026-03-09": 3.97,
+  "2026-03-10": 6.54,
+  "2026-03-11": 3.32,
+  "2026-03-12": 7.29,
+  "2026-03-13": 1.88
+ },
+ "total_hours": 48.83,
+ "days": {
+  "2026-03-02": {
+   "storefront": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 49,
+      "input": 288,
+      "output": 143677,
+      "cache_write_5m": 558485,
+      "cache_write_1h": 0,
+      "cache_read": 4343959,
+      "cost_usd": 12.18
+     },
+     "claude-sonnet-5": {
+      "requests": 181,
+      "input": 634,
+      "output": 45495,
+      "cache_write_5m": 712921,
+      "cache_write_1h": 0,
+      "cache_read": 6154104,
+      "cost_usd": 36.21
+     }
+    },
+    "cost_usd": 48.39,
+    "agent_hours": 3.47,
+    "agent_hours_dedup": 1.62,
+    "user_hours": 2.28,
+    "total_hours": 3.9,
+    "agent_slots": [
+     "09:15~11:35",
+     "12:04~14:20"
+    ],
+    "user_slots": [
+     "09:04~09:44",
+     "13:13~13:50"
+    ]
+   }
+  },
+  "2026-03-03": {
+   "storefront": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 188,
+      "input": 784,
+      "output": 197487,
+      "cache_write_5m": 316997,
+      "cache_write_1h": 0,
+      "cache_read": 14495588,
+      "cost_usd": 7.31
+     }
+    },
+    "cost_usd": 7.31,
+    "agent_hours": 3.6,
+    "agent_hours_dedup": 2.3,
+    "user_hours": 1.83,
+    "total_hours": 3.67,
+    "agent_slots": [
+     "11:15~13:30",
+     "14:04~16:20"
+    ],
+    "user_slots": [
+     "11:04~11:41",
+     "15:13~15:55"
+    ]
+   },
+   "billing-api": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 218,
+      "input": 449,
+      "output": 51457,
+      "cache_write_5m": 722326,
+      "cache_write_1h": 0,
+      "cache_read": 12074688,
+      "cost_usd": 21.86
+     },
+     "claude-sonnet-5": {
+      "requests": 127,
+      "input": 659,
+      "output": 105481,
+      "cache_write_5m": 758539,
+      "cache_write_1h": 0,
+      "cache_read": 4456213,
+      "cost_usd": 8.01
+     }
+    },
+    "cost_usd": 29.87,
+    "agent_hours": 5.39,
+    "agent_hours_dedup": 3.3,
+    "user_hours": 2.46,
+    "total_hours": 5.14,
+    "agent_slots": [
+     "10:13~12:31",
+     "13:02~15:21"
+    ],
+    "user_slots": [
+     "10:03~10:43",
+     "14:10~14:55"
+    ]
+   }
+  },
+  "2026-03-04": {
+   "billing-api": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 109,
+      "input": 685,
+      "output": 212725,
+      "cache_write_5m": 188157,
+      "cache_write_1h": 0,
+      "cache_read": 4035728,
+      "cost_usd": 28.86
+     }
+    },
+    "cost_usd": 28.86,
+    "agent_hours": 4.98,
+    "agent_hours_dedup": 3.28,
+    "user_hours": 1.84,
+    "total_hours": 4.66,
+    "agent_slots": [
+     "10:12~12:35",
+     "13:04~15:25"
+    ],
+    "user_slots": [
+     "10:03~10:42",
+     "14:15~14:53"
+    ]
+   },
+   "ops-dashboard": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 113,
+      "input": 332,
+      "output": 94910,
+      "cache_write_5m": 537225,
+      "cache_write_1h": 0,
+      "cache_read": 15118095,
+      "cost_usd": 35.17
+     },
+     "claude-sonnet-5": {
+      "requests": 167,
+      "input": 282,
+      "output": 73611,
+      "cache_write_5m": 591007,
+      "cache_write_1h": 0,
+      "cache_read": 15476944,
+      "cost_usd": 22.68
+     }
+    },
+    "cost_usd": 57.85,
+    "agent_hours": 1.61,
+    "agent_hours_dedup": 0.98,
+    "user_hours": 1.1,
+    "total_hours": 1.93,
+    "agent_slots": [
+     "09:11~11:33",
+     "12:04~14:22"
+    ],
+    "user_slots": [
+     "09:05~09:43",
+     "13:12~13:55"
+    ]
+   }
+  },
+  "2026-03-05": {
+   "storefront": {
+    "models": {
+     "claude-sonnet-5": {
+      "requests": 112,
+      "input": 204,
+      "output": 68188,
+      "cache_write_5m": 559297,
+      "cache_write_1h": 0,
+      "cache_read": 19937896,
+      "cost_usd": 16.55
+     }
+    },
+    "cost_usd": 16.55,
+    "agent_hours": 2.38,
+    "agent_hours_dedup": 1.26,
+    "user_hours": 1.22,
+    "total_hours": 2.17,
+    "agent_slots": [
+     "10:14~12:32",
+     "13:01~15:25"
+    ],
+    "user_slots": [
+     "10:04~10:44",
+     "14:15~14:55"
+    ]
+   }
+  },
+  "2026-03-06": {
+   "ops-dashboard": {
+    "models": {
+     "claude-sonnet-5": {
+      "requests": 88,
+      "input": 268,
+      "output": 84726,
+      "cache_write_5m": 582030,
+      "cache_write_1h": 0,
+      "cache_read": 7445991,
+      "cost_usd": 7.74
+     },
+     "claude-fable-5": {
+      "requests": 193,
+      "input": 253,
+      "output": 56838,
+      "cache_write_5m": 120244,
+      "cache_write_1h": 0,
+      "cache_read": 21018102,
+      "cost_usd": 9.14
+     }
+    },
+    "cost_usd": 16.88,
+    "agent_hours": 5.49,
+    "agent_hours_dedup": 3.22,
+    "user_hours": 1.52,
+    "total_hours": 4.36,
+    "agent_slots": [
+     "09:10~11:32",
+     "12:04~14:20"
+    ],
+    "user_slots": [
+     "09:00~09:41",
+     "13:14~13:53"
+    ]
+   }
+  },
+  "2026-03-09": {
+   "ops-dashboard": {
+    "models": {
+     "claude-sonnet-5": {
+      "requests": 61,
+      "input": 347,
+      "output": 56787,
+      "cache_write_5m": 479279,
+      "cache_write_1h": 0,
+      "cache_read": 10883767,
+      "cost_usd": 20.27
+     },
+     "claude-fable-5": {
+      "requests": 217,
+      "input": 365,
+      "output": 165353,
+      "cache_write_5m": 144217,
+      "cache_write_1h": 0,
+      "cache_read": 8885872,
+      "cost_usd": 36.33
+     }
+    },
+    "cost_usd": 56.6,
+    "agent_hours": 3.32,
+    "agent_hours_dedup": 1.64,
+    "user_hours": 2.33,
+    "total_hours": 3.97,
+    "agent_slots": [
+     "10:14~12:32",
+     "13:01~15:25"
+    ],
+    "user_slots": [
+     "10:04~10:40",
+     "14:14~14:52"
+    ]
+   }
+  },
+  "2026-03-10": {
+   "billing-api": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 101,
+      "input": 610,
+      "output": 89438,
+      "cache_write_5m": 329629,
+      "cache_write_1h": 0,
+      "cache_read": 19369073,
+      "cost_usd": 20.75
+     },
+     "claude-sonnet-5": {
+      "requests": 47,
+      "input": 228,
+      "output": 103247,
+      "cache_write_5m": 615179,
+      "cache_write_1h": 0,
+      "cache_read": 10696448,
+      "cost_usd": 10.58
+     }
+    },
+    "cost_usd": 31.33,
+    "agent_hours": 3.28,
+    "agent_hours_dedup": 1.73,
+    "user_hours": 1.77,
+    "total_hours": 3.1,
+    "agent_slots": [
+     "11:14~13:32",
+     "14:03~16:25"
+    ],
+    "user_slots": [
+     "11:02~11:42",
+     "15:10~15:51"
+    ]
+   },
+   "storefront": {
+    "models": {
+     "claude-sonnet-5": {
+      "requests": 207,
+      "input": 552,
+      "output": 198593,
+      "cache_write_5m": 208896,
+      "cache_write_1h": 0,
+      "cache_read": 6023298,
+      "cost_usd": 34.93
+     }
+    },
+    "cost_usd": 34.93,
+    "agent_hours": 3.85,
+    "agent_hours_dedup": 2.19,
+    "user_hours": 1.67,
+    "total_hours": 3.44,
+    "agent_slots": [
+     "11:15~13:31",
+     "14:03~16:21"
+    ],
+    "user_slots": [
+     "11:03~11:45",
+     "15:12~15:50"
+    ]
+   }
+  },
+  "2026-03-11": {
+   "billing-api": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 191,
+      "input": 676,
+      "output": 201929,
+      "cache_write_5m": 273274,
+      "cache_write_1h": 0,
+      "cache_read": 22520995,
+      "cost_usd": 32.1
+     }
+    },
+    "cost_usd": 32.1,
+    "agent_hours": 5.22,
+    "agent_hours_dedup": 2.5,
+    "user_hours": 1.09,
+    "total_hours": 3.32,
+    "agent_slots": [
+     "09:13~11:35",
+     "12:02~14:21"
+    ],
+    "user_slots": [
+     "09:04~09:44",
+     "13:11~13:50"
+    ]
+   }
+  },
+  "2026-03-12": {
+   "ops-dashboard": {
+    "models": {
+     "claude-sonnet-5": {
+      "requests": 94,
+      "input": 499,
+      "output": 161376,
+      "cache_write_5m": 372223,
+      "cache_write_1h": 0,
+      "cache_read": 21677566,
+      "cost_usd": 15.08
+     }
+    },
+    "cost_usd": 15.08,
+    "agent_hours": 3.67,
+    "agent_hours_dedup": 2.77,
+    "user_hours": 2.29,
+    "total_hours": 4.49,
+    "agent_slots": [
+     "09:14~11:33",
+     "12:01~14:20"
+    ],
+    "user_slots": [
+     "09:05~09:42",
+     "13:13~13:55"
+    ]
+   },
+   "storefront": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 78,
+      "input": 376,
+      "output": 67108,
+      "cache_write_5m": 616493,
+      "cache_write_1h": 0,
+      "cache_read": 22773590,
+      "cost_usd": 28.66
+     }
+    },
+    "cost_usd": 28.66,
+    "agent_hours": 2.15,
+    "agent_hours_dedup": 1.08,
+    "user_hours": 1.72,
+    "total_hours": 2.8,
+    "agent_slots": [
+     "10:14~12:30",
+     "13:02~15:25"
+    ],
+    "user_slots": [
+     "10:04~10:44",
+     "14:14~14:53"
+    ]
+   }
+  },
+  "2026-03-13": {
+   "storefront": {
+    "models": {
+     "claude-fable-5": {
+      "requests": 153,
+      "input": 533,
+      "output": 190570,
+      "cache_write_5m": 650110,
+      "cache_write_1h": 0,
+      "cache_read": 22338605,
+      "cost_usd": 21.41
+     }
+    },
+    "cost_usd": 21.41,
+    "agent_hours": 2.46,
+    "agent_hours_dedup": 1.14,
+    "user_hours": 0.98,
+    "total_hours": 1.88,
+    "agent_slots": [
+     "10:15~12:32",
+     "13:03~15:24"
+    ],
+    "user_slots": [
+     "10:04~10:43",
+     "14:14~14:51"
+    ]
+   }
+  }
+ }
+}

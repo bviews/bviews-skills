@@ -1,0 +1,148 @@
+{
+ "2026-03-02": {
+  "storefront": {
+   "s": "Checkout now keeps the cart when a payment is declined.",
+   "refs": [
+    [
+     "#123",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-03": {
+  "storefront": {
+   "s": "Mobile navigation reworked after the usability findings.",
+   "refs": [
+    [
+     "#318",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  },
+  "billing-api": {
+   "s": "Invoices can be issued per subscription period.",
+   "refs": [
+    [
+     "#385",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-04": {
+  "billing-api": {
+   "s": "Dunning emails retried on a schedule instead of failing silently.",
+   "refs": [
+    [
+     "#277",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  },
+  "ops-dashboard": {
+   "s": "Alerting wired up for stuck shipments.",
+   "refs": [
+    [
+     "#218",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-05": {
+  "storefront": {
+   "s": "Mobile navigation reworked after the usability findings.",
+   "refs": [
+    [
+     "#127",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-06": {
+  "ops-dashboard": {
+   "s": "Live order queue with per-warehouse filtering.",
+   "refs": [
+    [
+     "#229",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-09": {
+  "ops-dashboard": {
+   "s": "Live order queue with per-warehouse filtering.",
+   "refs": [
+    [
+     "#233",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-10": {
+  "billing-api": {
+   "s": "Invoices can be issued per subscription period.",
+   "refs": [
+    [
+     "#216",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  },
+  "storefront": {
+   "s": "Mobile navigation reworked after the usability findings.",
+   "refs": [
+    [
+     "#302",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-11": {
+  "billing-api": {
+   "s": "Invoices can be issued per subscription period.",
+   "refs": [
+    [
+     "#152",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-12": {
+  "ops-dashboard": {
+   "s": "Alerting wired up for stuck shipments.",
+   "refs": [
+    [
+     "#356",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  },
+  "storefront": {
+   "s": "Checkout now keeps the cart when a payment is declined.",
+   "refs": [
+    [
+     "#386",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ },
+ "2026-03-13": {
+  "storefront": {
+   "s": "Mobile navigation reworked after the usability findings.",
+   "refs": [
+    [
+     "#367",
+     "https://github.com/example/repo/pull/1"
+    ]
+   ]
+  }
+ }
+}

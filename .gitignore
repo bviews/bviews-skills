@@ -1,0 +1,29 @@
+# Pricing table cache, refetched on every run
+pricing_cache.json
+
+# Local config and generated reports — these hold client data.
+# The fabricated samples in examples/ are the exception.
+.dev-hours.json
+*.xlsx
+*.html
+!examples/*.html
+!examples/*.xlsx
+!docs/**/*.html
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Worktrees and scratch
+.worktrees/
+scratch/
+tmp/
