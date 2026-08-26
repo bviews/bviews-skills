@@ -12,11 +12,67 @@
 
 ## dev-hours
 
-**为什么写它。** 月底客户问这个月的钱花在哪了。你手上有一堆 commit、对某个周二的模糊印象，以及"那个功能大概花了……四小时？十一小时？"。计时器解决不了，没人记得按开始，何况一半时间是在盯着 Agent 干活。
+月底客户问这个月的钱花在哪了。你手上有一堆 commit、对某个周二的模糊印象，以及"那个功能大概花了……四小时？十一小时？"。计时器解决不了，没人记得按开始，何况一半时间是在盯着 Agent 干活。
 
-转录里其实都记着。每条消息、每个工具返回都带时间戳。dev-hours 把它们读出来，按天、按项目算成数字，再顺手把当天交付了什么写清楚。
+转录里其实都记着。每条消息、每个工具返回都带时间戳。你问一句工时，它按天、按项目算给你，顺带把当天交付了什么写清楚。
 
 ![报告样例](docs/screenshots/report.zh.png)
+
+## 安装
+
+**环境**：Python 3.9+（macOS 和 Linux 自带）。要导 Excel 的话额外 `pip install openpyxl`。
+
+### 方式一：一条命令（推荐）
+
+```bash
+npx skills add bviews/bviews-skills
+```
+
+装到你正在用的 Agent 里，全局或当前项目都行。
+
+### 方式二：Claude Code 插件市场
+
+在 Claude Code 里执行：
+
+```
+/plugin marketplace add bviews/bviews-skills
+/plugin install dev-hours@bviews-skills
+```
+
+也可以 `/plugin` → **Browse and install plugins** → **bviews-skills** → **dev-hours**。
+以后更新：`/plugin` → **Marketplaces** → **bviews-skills** → **Update marketplace**。
+
+### 方式三：直接让 Agent 装
+
+> 帮我装一下 github.com/bviews/bviews-skills 里的 skill
+
+## 怎么用
+
+`cd` 到要统计的项目目录，用大白话问就行。在哪个目录问就统计哪个目录：当前目录连同它下面所有子目录。在 `~/work/acme` 下问，出来的就只有 Acme 这摊活。
+
+> 统计一下我上周在这个项目上的工时
+
+> 导一份三月的 Excel 工时表给客户，时薪 600
+
+> 出一份这个月的 HTML 报告，把每天交付了什么也写上
+
+> 这个项目的 API 成本花了多少
+
+Claude 会跑统计、读那段时间的 prompt 归纳出每天交付了什么，再把文件给你。交付说明会存下来，下个月再统计，写过的日期直接复用，不会重写一遍。
+
+它要是没自己认出来，点名也行——"用 dev-hours 统计上周"。
+
+### 能拿到什么
+
+| 产出 | 什么时候要 |
+|---|---|
+| 对话里直接答 | "这个功能花了多久"——按天按项目的工时，带具体工作时段 |
+| Excel 表格 | 要发客户对账、开票 |
+| HTML 报告 | 给客户一个能打开的链接，或者自己留档的月度总结 |
+
+表格有三个 sheet：**汇总**（总工时和成本，再按项目、按周、按模型拆开）、**每日明细**（一行一个「日期 × 项目」，带工作时段、交付内容、issue 链接）、**对账单**（工时 × 可编辑的时薪单元格，金额是活公式，客户能自己看总额怎么来的）。
+
+![每日明细 sheet](docs/screenshots/workbook-daily.zh.png)
 
 用假数据生成的[样例报告](examples/report.zh.html)和[样例表格](examples/hours.zh.xlsx)放在 [`examples/`](examples) 里，同目录下还有英文版。
 
@@ -33,67 +89,11 @@
 
 只报叠加口径是虚高，只报自己打字的时间又太亏。四个数一起给，客户问"两小时的活怎么算了六小时"的时候你有得说。
 
-阈值和细节在 [`skills/dev-hours/references/metrics.md`](skills/dev-hours/references/metrics.md)。
+阈值和细节在 [`references/metrics.md`](skills/dev-hours/references/metrics.md)。
 
-### 上手
+## 配置
 
-有 Python 3.9+ 就行，Excel 导出需要 `openpyxl`。
-
-```bash
-git clone https://github.com/bviews/bviews-skills.git
-cd <你要统计的项目目录>
-python3 ~/bviews-skills/skills/dev-hours/scripts/dev_hours.py --since 2026-03-01 --slots
-```
-
-在哪个目录跑就统计哪个目录：当前目录连同它下面所有子目录的 session。在 `~/work/acme` 下跑，出来的就只有 Acme 这摊活。
-
-```bash
-# Excel 工时表 + 对账单，时薪 600
-python3 .../dev_hours.py --since 2026-03-01 --until 2026-03-31 --xlsx 三月.xlsx --rate 600 --currency CNY
-
-# 单文件 HTML 报告
-python3 .../dev_hours.py --since 2026-03-01 --html 三月.html
-
-# 机器可读，附带每天的 prompt 素材
-python3 .../dev_hours.py --since 2026-03-01 --json > 三月.json
-```
-
-输出默认中文，要英文版加 `--lang en`。当成 skill 用的时候，配置里没写死 `lang` 的话，Claude 会跟着你跟它说话的语言走。
-
-### 当成 Claude Code skill 用
-
-脚本能算数，但算不出"这天交付了什么"。这句话得有人读完当天的 prompt 才写得出来，也正是 skill 存在的意义。
-
-```bash
-# 方式一：软链接
-ln -s "$PWD/bviews-skills/skills/dev-hours" ~/.claude/skills/dev-hours
-
-# 方式二：装成插件
-/plugin marketplace add bviews/bviews-skills
-/plugin install dev-hours@bviews-skills
-```
-
-然后在项目目录里直接说：
-
-> 统计一下我上周在这个项目上的工时，导一份 Excel 给客户。
-
-Claude 会跑脚本、把每天的交付说明写进 `~/.dev-hours/<工作区>/summaries.json`、再把表格给你。下个月再统计，已经写过的日期直接复用，不会重写一遍。
-
-写交付说明有一条硬规矩：只写交付了什么，不写怎么干的。worktree、subagent、code review、rebase 这些词不该出现在客户看的文件里。
-
-### 表格里有什么
-
-| Sheet | 内容 |
-|---|---|
-| 汇总 | 总工时和成本，然后按项目、按周、按模型拆开 |
-| 每日明细 | 一行一个「日期 × 项目」：工时、成本、当天实际的工作时段、交付了什么、相关 issue/PR 链接 |
-| 对账单 | 工时 × 时薪，时薪是可编辑单元格，金额是活的公式，客户能自己看总额怎么来的 |
-
-![每日明细 sheet](docs/screenshots/workbook-daily.zh.png)
-
-### 配置
-
-跟个人和客户相关的东西全在配置文件里，代码里没有硬编码。把 [`skills/dev-hours/config.example.json`](skills/dev-hours/config.example.json) 复制成 `~/.dev-hours/config.json`（全局），或者放到项目目录下叫 `.dev-hours.json`（一个客户一份）：
+跟个人和客户相关的东西全在配置文件里，skill 本身没有硬编码。把 [`config.example.json`](skills/dev-hours/config.example.json) 复制成 `~/.dev-hours/config.json`（全局），或者放到项目目录下叫 `.dev-hours.json`（一个客户一份）：
 
 ```json
 {
@@ -107,28 +107,33 @@ Claude 会跑脚本、把每天的交付说明写进 `~/.dev-hours/<工作区>/s
 }
 ```
 
-`lang` 可以填 `zh`（默认）、`en`，或者 `auto`（跟系统 locale）。这里写死了，skill 就不再跟对话语言走。
+- `lang`——`zh`（默认）、`en`，或者 `auto`（跟系统 locale）。不写的话，skill 会跟着你跟它说话的语言走。
+- `client`、`currency`、`rate`——报告抬头和对账单上的信息。
+- `issue_repos`——转录里出现的 issue 编号属于哪个仓库，好让"#412"变成具体功能名而不是一个数字。
+- `thresholds`——按自己的干活方式调：构建等得久、打字慢、对"这会话算挂起了"的判断不一样。同一个项目周期里别来回改，改了历史数字也跟着变。
 
-`thresholds` 是按自己的干活方式调的：构建等得久、打字慢、对"这会话算挂起了"的判断不一样，都在这里改。同一个项目周期里别来回改，改了历史数字也跟着变。
+单次要什么直接说也行——"这份出英文的，时薪按 85 美元"，skill 会只对这一次生效。
 
-每个键也都有对应的命令行参数（`--lang` `--rate` `--currency` `--client` `--tz` `--title`）。
-
-### 数据从哪来，又去哪
+## 数据从哪来，又去哪
 
 - **读** `~/.claude/projects/**/*.jsonl`，也就是 Claude Code 本来就在你机器上写的转录。
-- **写** `~/.dev-hours/<工作区>/`，一份解析缓存加你的每日说明。
+- **写** `~/.dev-hours/<工作区>/`，一份解析缓存加你的每日交付说明。
 - **不往任何地方发数据**。唯一的联网是拉 [LiteLLM 公开定价表](https://github.com/BerriAI/litellm)，好让新上线的模型也能算对价钱；`DEV_HOURS_NO_PRICING=1` 可以连这一步也关掉。
 
-缓存同时也是存档。Claude Code 会过期清理老转录，清掉之后这份缓存就是仅剩的记录，所以文件没了的会话仍然照常计入，不会让上个月的工时凭空归零。只有显式 `--prune-missing` 才会删掉它们。
+缓存同时也是存档。Claude Code 会过期清理老转录，清掉之后这份缓存就是仅剩的记录，所以文件没了的会话仍然照常计入，不会让上个月的工时凭空归零。
 
-### 它做不到的事
+它也不会拿别人的活给你充数：交付说明只能来自你自己的转录，不许去扫仓库的 commit 和 PR 来"补全"。规则写在 [`references/attribution.md`](skills/dev-hours/references/attribution.md)。
+
+## 它做不到的事
 
 - 时间是从时间戳推出来的，不是盯着你看出来的。洗澡时想通的方案、纸上读的需求、在群里吵的那半小时，它都看不见。
 - 成本是等价 API 成本。用订阅套餐的话那不是你付的钱，但它能说明这张账单背后机器干了多少活。
 - 按固定时区切天（配置里的 `timezone`），过了零点的活会算到第二天。
-- 定价表里查不到的模型会标 `[无定价!]`，不会按 0 算。报告里如实说一句，别自己猜单价。
+- 定价表里查不到的模型会被标出来，不会按 0 算——报告里如实说一句，而不是悄悄少算。
 
-### 跑测试
+## 开发
+
+统计逻辑在 `skills/dev-hours/scripts/dev_hours.py`，需要放进 cron 或 CI 的话它也能独立跑（`--json` `--xlsx` `--html` `--help`）。
 
 ```bash
 python3 -m unittest discover -s tests

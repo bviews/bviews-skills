@@ -114,6 +114,9 @@ inside it do not disagree.
    `--currency` fill in the invoice sheet; without a rate the sheet still ships,
    with an empty rate cell the client or the user can fill in.
 
+   Excel export needs `openpyxl`; if it is missing the script says so — install it
+   with `pip install openpyxl` (or `pip3`), then rerun.
+
 6. Otherwise answer in Markdown:
 
    ```
