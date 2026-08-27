@@ -1,188 +1,146 @@
 # bviews-skills
 
-Claude Code skills for people who ship with an agent and then have to account for it.
+给用 Claude Code 干活、事后还得跟人交代的开发者写的 skill。
 
-English | [中文](README.zh.md)
+[English](README.en.md) | 中文
 
-| Skill | What it does |
+| Skill | 干什么的 |
 |---|---|
-| [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code session transcripts, and turns them into a timesheet you can send a client. |
+| [dev-hours](skills/dev-hours) | 从 Claude Code 的 session 转录里算出工时和 token 成本，直接生成能发给客户的工时明细。 |
 
 ---
 
 ## dev-hours
 
-It is the end of the month and the client asks what they are paying for. You have
-commits, a vague memory of a hard Tuesday, and no idea whether that feature took
-four hours or eleven. Timers don't help: nobody remembers to start them, and half
-the work is watching an agent think.
+月底客户问这个月的钱花在哪了。你手上有一堆 commit、对某个周二的模糊印象，以及"那个功能大概花了……四小时？十一小时？"。计时器解决不了，没人记得按开始，何况一半时间是在盯着 Agent 干活。
 
-Your transcripts already know. Every message and every tool result carries a
-timestamp. Ask for the hours and you get them — per day, per project — together
-with a note on what was delivered each day.
+转录里其实都记着。每条消息、每个工具返回都带时间戳。你问一句工时，它按天、按项目算给你，顺带把当天交付了什么写清楚。
 
-![Sample report](docs/screenshots/report.png)
+![报告样例](docs/screenshots/report.zh.png)
 
-## Install
+## 安装
 
-**Requirements:** Python 3.9+ (already on macOS and Linux). For Excel export,
-`pip install openpyxl` once.
+**环境**：Python 3.9+（macOS 和 Linux 自带）。要导 Excel 的话额外 `pip install openpyxl`。
 
-### Option 1 — one command (recommended)
+### 方式一：一条命令（推荐）
 
 ```bash
 npx skills add bviews/bviews-skills
 ```
 
-Installs into whichever agent you are using — Claude Code, Cursor, Codex and the
-rest. Add `-g` to install it once for every project instead of just this one.
+装到你正在用的 Agent 里——Claude Code、Cursor、Codex 都支持。加 `-g` 就是装成全局的，不用每个项目装一遍。
 
-### Option 2 — Claude Code plugin marketplace
+### 方式二：Claude Code 插件市场
 
-Run inside Claude Code:
+在 Claude Code 里执行：
 
 ```
 /plugin marketplace add bviews/bviews-skills
 /plugin install dev-hours@bviews-skills
 ```
 
-Or `/plugin` → **Browse and install plugins** → **bviews-skills** → **dev-hours**.
-To update later: `/plugin` → **Marketplaces** → **bviews-skills** → **Update marketplace**.
+也可以 `/plugin` → **Browse and install plugins** → **bviews-skills** → **dev-hours**。
+以后更新：`/plugin` → **Marketplaces** → **bviews-skills** → **Update marketplace**。
 
-### Option 3 — ask the agent
+### 方式三：直接让 Agent 装
 
-> Please install the skills from github.com/bviews/bviews-skills
+> 帮我装一下 github.com/bviews/bviews-skills 里的 skill
 
-## Use it
+## 怎么用
 
-`cd` into the project you want to measure and ask in plain language. The directory
-you are in is the scope: that directory and everything under it. Ask in `~/work/acme`
-and you measure the Acme engagement, nothing else.
+`cd` 到要统计的项目目录，用大白话问就行。在哪个目录问就统计哪个目录：当前目录连同它下面所有子目录。在 `~/work/acme` 下问，出来的就只有 Acme 这摊活。
 
-> How many hours did I put into this project last week?
+> 统计一下我上周在这个项目上的工时
 
-> Give me an Excel timesheet for March to send the client, at $85 an hour.
+> 导一份三月的 Excel 工时表给客户，时薪 600
 
-> Make an HTML report of this month and tell me what I delivered each day.
+> 出一份这个月的 HTML 报告，把每天交付了什么也写上
 
-> How much did the API usage cost on this project?
+> 这个项目的 API 成本花了多少
 
-Claude runs the measurement, reads that period's prompts to write down what was
-delivered each day, and hands you the file. The delivery notes are saved, so next
-month it reuses what it already wrote instead of re-deriving it.
+Claude 会跑统计、读那段时间的 prompt 归纳出每天交付了什么，再把文件给你。交付说明会存下来，下个月再统计，写过的日期直接复用，不会重写一遍。
 
-You can also name the skill directly — "use dev-hours for last week" — if it does
-not pick it up on its own.
+它要是没自己认出来，点名也行——"用 dev-hours 统计上周"。
 
-### What you get
+### 能拿到什么
 
-| Deliverable | When to ask for it |
+| 产出 | 什么时候要 |
 |---|---|
-| An answer in chat | "how long did X take" — hours per day and project, with the working blocks |
-| Excel workbook | Sending a client a timesheet or an invoice |
-| HTML report | A link the client can open, or a monthly summary you keep |
+| 对话里直接答 | "这个功能花了多久"——按天按项目的工时，带具体工作时段 |
+| Excel 表格 | 要发客户对账、开票 |
+| HTML 报告 | 给客户一个能打开的链接，或者自己留档的月度总结 |
 
-The workbook has three sheets: **Summary** (headline hours and cost, then per
-project, per week, per model), **Daily** (one row per day and project with the
-working blocks, what was delivered and links to the issues), and **Invoice**
-(hours × an editable rate cell, as live formulas, so the client can see how the
-total is built).
+表格有三个 sheet：**汇总**（总工时和成本，再按项目、按周、按模型拆开）、**每日明细**（一行一个「日期 × 项目」，带工作时段、交付内容、issue 链接）、**对账单**（工时 × 可编辑的时薪单元格，金额是活公式，客户能自己看总额怎么来的）。
 
-![Daily sheet of the workbook](docs/screenshots/workbook-daily.png)
+![每日明细 sheet](docs/screenshots/workbook-daily.zh.png)
 
-A [sample report](examples/report.html) and [workbook](examples/hours.xlsx) built
-from made-up data live in [`examples/`](examples), in English and Chinese.
+用假数据生成的[样例报告](examples/report.zh.html)和[样例表格](examples/hours.zh.xlsx)放在 [`examples/`](examples) 里，同目录下还有英文版。
 
-### Four numbers, because "how long" has more than one honest answer
+### 四个数，因为"花了多久"本来就不止一个答案
 
-When an agent does the typing, the question splits:
+代码是 Agent 敲的，工时这件事就分岔了：
 
-| Number | Means | Use it for |
+| 口径 | 含义 | 用来说明 |
 |---|---|---|
-| **Agent hours — sum** | Parallel agents added up. Five agents for an hour = 5 h. | How much work was performed. |
-| **Agent hours — dedup** | The same intervals merged. That hour = 1 h. | Machine wall clock. |
-| **User hours** | Your own time: reading, deciding, reviewing, typing. | Proof that the human hours are real. |
-| **Billable hours** | The union of agent-dedup and user time. Watching the agent counts once. | **The number on the invoice.** |
+| **Agent 工时 · 叠加** | 并行的代理各自累加，5 个代理跑 1 小时算 5 小时 | 干了多少活 |
+| **Agent 工时 · 去重** | 同样这些区间合并，那 1 小时就是 1 小时 | 机器占了多久墙钟 |
+| **用户工时** | 你自己的时间：读输出、拿主意、review、打字 | 人的投入不是凭空说的 |
+| **总时长** | Agent 去重区间和用户区间的并集，盯着 Agent 干活的那段只算一次 | **报价和对账用这个** |
 
-Reporting only "agent hours" overstates the bill; reporting only your typing time
-understates the work. Showing all four is what makes the invoice defensible — and
-it gives you an answer when a client asks why a two-hour task cost six.
+只报叠加口径是虚高，只报自己打字的时间又太亏。四个数一起给，客户问"两小时的活怎么算了六小时"的时候你有得说。
 
-Details and the exact thresholds: [`references/metrics.md`](skills/dev-hours/references/metrics.md).
+阈值和细节在 [`references/metrics.md`](skills/dev-hours/references/metrics.md)。
 
-## Configure
+## 配置
 
-Nothing personal is baked into the skill. Copy
-[`config.example.json`](skills/dev-hours/config.example.json) to
-`~/.dev-hours/config.json` (global) or `.dev-hours.json` in a project directory
-(one per client):
+跟个人和客户相关的东西全在配置文件里，skill 本身没有硬编码。把 [`config.example.json`](skills/dev-hours/config.example.json) 复制成 `~/.dev-hours/config.json`（全局），或者放到项目目录下叫 `.dev-hours.json`（一个客户一份）：
 
 ```json
 {
-  "lang": "en",
-  "timezone": 0,
-  "client": "Acme Inc.",
-  "currency": "USD",
-  "rate": 85,
-  "issue_repos": { "default_owner": "acme", "map": { "ops-tools": "acme/ops" } },
+  "lang": "zh",
+  "timezone": 8,
+  "client": "某某科技",
+  "currency": "CNY",
+  "rate": 600,
+  "issue_repos": { "default_owner": "your-org", "map": { "ops-tools": "your-org/ops" } },
   "thresholds": { "agent_gap_max": 600, "user_gap_max": 900 }
 }
 ```
 
-- `lang` — `zh` (the default), `en`, or `auto` to follow the shell locale. Leave it
-  out and the skill writes in whatever language you are talking to it in.
-- `client`, `currency`, `rate` — what the report and the invoice sheet say.
-- `issue_repos` — which repository an issue number in a transcript belongs to, so
-  "#412" becomes a feature name instead of a number.
-- `thresholds` — tune the counting to how you actually work: long build waits, a
-  slower typist, a different idea of when a session counts as parked. Keep them
-  stable within an engagement; changing them changes past numbers too.
+- `lang`——`zh`（默认）、`en`，或者 `auto`（跟系统 locale）。不写的话，skill 会跟着你跟它说话的语言走。
+- `client`、`currency`、`rate`——报告抬头和对账单上的信息。
+- `issue_repos`——转录里出现的 issue 编号属于哪个仓库，好让"#412"变成具体功能名而不是一个数字。
+- `thresholds`——按自己的干活方式调：构建等得久、打字慢、对"这会话算挂起了"的判断不一样。同一个项目周期里别来回改，改了历史数字也跟着变。
 
-Or just say what you want for one report — "make it Chinese, ¥600 an hour" — and
-the skill passes it through for that run.
+单次要什么直接说也行——"这份出英文的，时薪按 85 美元"，skill 会只对这一次生效。
 
-## Where the data comes from, and where it goes
+## 数据从哪来，又去哪
 
-- **Reads** `~/.claude/projects/**/*.jsonl` — the transcripts Claude Code already
-  writes on your machine.
-- **Writes** `~/.dev-hours/<workspace>/` — a parse cache and your daily notes.
-- **Sends** nothing anywhere. The only network call fetches the public
-  [LiteLLM price table](https://github.com/BerriAI/litellm) so a newly released
-  model gets priced correctly; `DEV_HOURS_NO_PRICING=1` skips even that.
+- **读** `~/.claude/projects/**/*.jsonl`，也就是 Claude Code 本来就在你机器上写的转录。
+- **写** `~/.dev-hours/<工作区>/`，一份解析缓存加你的每日交付说明。
+- **不往任何地方发数据**。唯一的联网是拉 [LiteLLM 公开定价表](https://github.com/BerriAI/litellm)，好让新上线的模型也能算对价钱；`DEV_HOURS_NO_PRICING=1` 可以连这一步也关掉。
 
-The cache doubles as an archive. Claude Code eventually prunes old transcripts;
-once it does, the cache is the only record left, so entries whose file has
-disappeared keep counting instead of silently zeroing out a past month.
+缓存同时也是存档。Claude Code 会过期清理老转录，清掉之后这份缓存就是仅剩的记录，所以文件没了的会话仍然照常计入，不会让上个月的工时凭空归零。
 
-The skill also refuses to pad your timesheet with other people's work: delivery
-notes may only come from your own transcripts, never from scanning a repository's
-commits and PRs. The rules are in
-[`references/attribution.md`](skills/dev-hours/references/attribution.md).
+它也不会拿别人的活给你充数：交付说明只能来自你自己的转录，不许去扫仓库的 commit 和 PR 来"补全"。规则写在 [`references/attribution.md`](skills/dev-hours/references/attribution.md)。
 
-## Honest limitations
+## 它做不到的事
 
-- Time is inferred from timestamps, not observed. Thinking in the shower, reading
-  the spec on paper and arguing in Slack are invisible to it.
-- The cost figure is an equivalent API cost. On a subscription it is not what you
-  paid; it is useful evidence of the machine work behind the bill.
-- Days are split in a fixed timezone (`timezone` in the config). Work past midnight
-  lands on the next day.
-- A model missing from the price table is flagged rather than costed at zero, so
-  the report says "not included" instead of quietly under-reporting.
+- 时间是从时间戳推出来的，不是盯着你看出来的。洗澡时想通的方案、纸上读的需求、在群里吵的那半小时，它都看不见。
+- 成本是等价 API 成本。用订阅套餐的话那不是你付的钱，但它能说明这张账单背后机器干了多少活。
+- 按固定时区切天（配置里的 `timezone`），过了零点的活会算到第二天。
+- 定价表里查不到的模型会被标出来，不会按 0 算——报告里如实说一句，而不是悄悄少算。
 
-## Developing
+## 开发
 
-The measurement lives in `skills/dev-hours/scripts/dev_hours.py`; it also runs on
-its own if you want hours in a cron job or CI (`--json`, `--xlsx`, `--html`, `--help`).
+统计逻辑在 `skills/dev-hours/scripts/dev_hours.py`，需要放进 cron 或 CI 的话它也能独立跑（`--json` `--xlsx` `--html` `--help`）。
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-The suite builds a synthetic transcript tree with known timestamps and checks the
-arithmetic — parallel subagents, pruned history, retry deduplication, the
-thresholds — then renders both deliverables.
+测试会造一棵时间戳已知的假转录树，验算并行 subagent、被清理的历史、重试去重、阈值这些逻辑，最后把两种交付物都渲染一遍。
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT，见 [LICENSE](LICENSE)。
