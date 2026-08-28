@@ -95,6 +95,14 @@ def cx_token_info(t, info):
     return cx(t, 'event_msg', {'type': 'token_count', 'info': info})
 
 
+def parse_versions():
+    """Each source's current PARSE_VERSION, read from the source modules."""
+    sys.path.insert(0, SCRIPTS)
+    from sources import claude as claude_src, codex as codex_src
+    return {claude_src.NAME: claude_src.PARSE_VERSION,
+            codex_src.NAME: codex_src.PARSE_VERSION}
+
+
 def write_jsonl(path, events):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w') as f:
@@ -506,7 +514,9 @@ class CacheTest(DevHoursTest):
             cache = json.load(f)
         self.assertEqual({e.get('source') for e in cache.values()}, {'claude', 'codex'})
         for key, ent in cache.items():
-            self.assertEqual(ent['v'], 1)
+            # each entry is stamped with its own source's current parse version,
+            # which is what makes a bump reparse instead of reusing stale records
+            self.assertEqual(ent['v'], parse_versions()[ent['source']])
             self.assertEqual(ent['project'], 'api')
             for rec in ent['data']['usage']:
                 rec[4] = 4242
@@ -744,6 +754,64 @@ class CodexInjectionTest(Fixture):
         self.assertEqual(len(day['prompts']), 1)          # kept (prompts are truncated)
         self.assertTrue(day['prompts'][0].startswith('重构一下这个模块'))
         self.assertAlmostEqual(day['user_hours'], 8 / 60, places=2)   # typing_max
+
+
+class ClaudeSlashCommandTest(Fixture):
+    """A slash command is the human typing, and often the only thing they type."""
+
+    @staticmethod
+    def command(t, name, args=None):
+        """A slash command as Claude Code records it: both wrappers, one message."""
+        body = f'<command-message>{name.lstrip("/")}</command-message>\n<command-name>{name}</command-name>'
+        if args is not None:
+            body += f'\n<command-args>{args}</command-args>'
+        return human(t, body)
+
+    def test_a_session_started_by_a_command_still_bills_user_time(self):
+        # Exactly the shape that read as 0.0h: one command, then hours of agent
+        # work with nobody typing again.
+        self.session('api', 'a.jsonl', [
+            self.command(ts(), '/issue-dev', 'ship the reset-password flow'),
+            agent(ts(minutes=3)),
+            agent(ts(minutes=6)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['[command] /issue-dev ship the reset-password flow'])
+        self.assertAlmostEqual(day['user_hours'], 3 / 60, places=2)   # away credit
+
+    def test_the_arguments_count_as_typing(self):
+        typed = '重构一下这个模块，注意保持接口不变。' * 200      # ~3600 chars
+        self.session('api', 'a.jsonl', [
+            self.command(ts(), '/plan', typed),
+            agent(ts(minutes=3)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertAlmostEqual(day['user_hours'], 8 / 60, places=2)   # typing_max
+
+    def test_a_bare_command_is_still_one_message_on_the_timeline(self):
+        # No <command-args>: nothing was typed past the name, but the person was
+        # there -- and the next message must not inherit their gap.
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'have a look at the failing test'),
+            agent(ts(minutes=2)),
+            self.command(ts(minutes=20), '/clear'),
+            human(ts(minutes=24), 'now try again'),
+            agent(ts(minutes=26)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'][1:], ['[command] /clear', 'now try again'])
+        # 3 (away) + 3 (away, 20 min gap) + 4 (gap to the next message) = 10 min
+        self.assertAlmostEqual(day['user_hours'], 10 / 60, places=2)
+
+    def test_command_output_echoed_back_is_not_typing(self):
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'run the tests'),
+            agent(ts(minutes=2)),
+            human(ts(minutes=4), '<local-command-stdout>3 passed</local-command-stdout>'),
+            agent(ts(minutes=6)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['run the tests'])
 
 
 class CodexModelNameTest(Fixture):
