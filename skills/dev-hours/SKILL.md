@@ -124,6 +124,16 @@ inside it do not disagree.
    - Attach the issues/PRs you mentioned as reference links.
    - **Only the current user's work in these sessions counts.** See
      `references/attribution.md` — this is the easiest thing to get wrong.
+   - **Every project with hours that day gets its own summary.** The `--json`
+     payload is the checklist: walk `days[<date>]` and write an entry for each
+     project in it, under that same project key. A project left out shows up in
+     the report as an hours row with a blank line under it.
+   - **A summary belongs to the project whose sessions produced it.** Hours are
+     attributed by the session's directory, and summaries follow the same rule.
+     Work driven from one project's sessions into another repository is written
+     under the driving project, with the other repository's issue/PR as a
+     reference — never folded into the other project's entry, which would leave
+     that project blank and put its hours out of step with its text.
    - One to three bullets per project per day. Ignore greetings and pure
      acknowledgements. `[command] xxx` marks a slash command: a hint about what
      happened that day, never a summary line.

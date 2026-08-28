@@ -1,7 +1,8 @@
 # Attribution and history
 
-Two ways a timesheet stops being trustworthy: it counts work that was not yours,
-or it quietly loses work that was. Both are avoidable.
+Three ways a timesheet stops being trustworthy: it counts work that was not
+yours, it files your work under the wrong project, or it quietly loses work that
+was. All three are avoidable.
 
 ## Never bill someone else's work
 
@@ -66,6 +67,58 @@ check that is the safe direction: a hit still has to be read to see whether it i
 your session.
 
 A hit count of zero means it never entered your sessions.
+
+## Never file work under the wrong project
+
+Hours are attributed by the directory a session ran in. Summaries follow the same
+rule, or the report contradicts itself: one project carries text about work it
+has no hours for, while the project that does the work shows hours with nothing
+written under them.
+
+- **Every project with hours that day gets an entry.** `days[<date>]` in the
+  `--json` payload is the checklist — not the projects that happen to be
+  interesting, all of them.
+- **Cross-repository work stays with the driving project.** A session in project
+  A that opens an issue and ships a PR in repository B is A's delivery: write it
+  under A and reference B's issue/PR. Do not move it under B. B gets an entry
+  only for what B's own sessions did.
+- The reverse mistake is the same one: reading an issue from another repository
+  as background does not make it that day's delivery, in either project.
+
+Listing the gaps is mechanical, so check rather than trust:
+
+```bash
+python3 - <<'PY'
+import json, os
+# the --json payload of the run you just did, and the summary store
+days = json.load(open('report.json'))['days']
+sm = json.load(open(os.path.expanduser('~/.dev-hours/<workspace>/summaries.json')))
+for day in sorted(days):
+    for proj, v in days[day].items():
+        if v['total_hours'] >= 0.05 and proj not in sm.get(day, {}):
+            print('no summary: %s %s (%.2fh)' % (day, proj, v['total_hours']))
+PY
+```
+
+## An issue number in a transcript is not proof of work
+
+The rule "numbers must come from the transcripts" keeps other people's work out.
+It does not, on its own, keep *stale* work out.
+
+`dev-hours` reads `summaries.json` to reuse existing entries, so every reference
+already stored there is echoed into that day's transcript. Any later run that
+harvests issue and PR numbers out of transcripts will find them again, and the
+day dev-hours ran will look like the day all of that history shipped. The error
+feeds itself: written down once, it is echoed again on the next run.
+
+Observed in the wild: eight issue/PR numbers scraped out of a workspace-root
+transcript, all of them replayed history, none of them touched that day. The
+whole day's real work was a report and a local environment fix.
+
+So a number found in a transcript is a candidate, not a fact. Confirm against
+what the person actually asked for and what the agent actually did — the user
+prompts and the agent's own output — before it earns a place in a summary. The
+same caution applies to any command that replays stored context.
 
 ## Never lose hours you already reported
 
