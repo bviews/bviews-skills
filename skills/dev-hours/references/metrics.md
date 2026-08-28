@@ -47,6 +47,13 @@ belongs to.
 The timeline is global across sources too: a message typed into Codex five
 minutes after one typed into Claude Code costs those five minutes once.
 
+**What counts as a hand-typed message in Claude Code.** A slash command is one:
+`/issue-dev ship the reset-password flow` is a person deciding and typing, and it
+is frequently the only message in a session that then runs for hours. It is
+credited like any other message, with the arguments counting towards the typing
+estimate, and appears in the prompts as `[command] /issue-dev ...`. Output echoed
+back into the transcript (`<local-command-stdout>`) is not typing.
+
 **What counts as a hand-typed message in Codex.** Depending on the CLI version a
 message shows up as a `user_message` event, or only as the `response_item` that
 went to the model — the same channel the app uses to inject `<app-context>`,

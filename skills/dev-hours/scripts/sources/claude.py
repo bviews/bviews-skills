@@ -13,8 +13,9 @@ import re
 
 NAME = 'claude'
 # Cache entries written before sources existed carry no version field and are
-# read back as version 1 -- they stay valid as long as this stays 1.
-PARSE_VERSION = 1
+# read back as version 1. Bump this whenever parsing changes, or cached entries
+# keep serving the old result: 2 = slash commands are read as typing.
+PARSE_VERSION = 2
 DEFAULT_ROOT = os.path.expanduser('~/.claude/projects')
 
 EVENT_TYPES = ('user', 'assistant', 'attachment', 'system', 'progress')
@@ -55,11 +56,20 @@ def human_text(ev):
         c = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
     if not isinstance(c, str):
         return None
-    if '<local-command-stdout>' in c or '<command-message>' in c:
+    if '<local-command-stdout>' in c:
         return None
+    # A slash command carries <command-message> and <command-name> in the same
+    # message, so the name has to be read first: matching on <command-message>
+    # would drop the whole thing, and a session opened with a command and left
+    # to run bills no user time at all. The arguments are hand-typed, so they
+    # stay in the text and count towards the typing estimate.
     m = re.search(r'<command-name>(.*?)</command-name>', c)
     if m:
-        return f'[command] {m.group(1)}'
+        a = re.search(r'<command-args>(.*?)</command-args>', c, flags=re.S)
+        args = ' '.join(a.group(1).split()) if a else ''
+        return ('[command] %s %s' % (m.group(1).strip(), args)).strip()
+    if '<command-message>' in c:
+        return None
     c = re.sub(r'<system-reminder>.*?</system-reminder>', '', c, flags=re.S)
     c = ' '.join(c.split())
     return c or None
