@@ -1,12 +1,12 @@
 # bviews-skills
 
-Claude Code skills for people who ship with an agent and then have to account for it.
+Skills for people who ship with Claude Code or Codex and then have to account for it.
 
 English | [中文](README.md)
 
 | Skill | What it does |
 |---|---|
-| [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code session transcripts, and turns them into a timesheet you can send a client. |
+| [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code and Codex session history, and turns them into a timesheet you can send a client. |
 
 ---
 
@@ -22,6 +22,9 @@ timestamp. Ask for the hours and you get them — per day, per project — toget
 with a note on what was delivered each day.
 
 ![Sample report](docs/screenshots/report.png)
+
+The sample mixes Claude Code and Codex; the report labels the source directly in
+the model table and daily detail.
 
 ## Install
 
@@ -67,9 +70,9 @@ and you measure the Acme engagement, nothing else.
 
 > How much did the API usage cost on this project?
 
-Claude runs the measurement, reads that period's prompts to write down what was
-delivered each day, and hands you the file. The delivery notes are saved, so next
-month it reuses what it already wrote instead of re-deriving it.
+Codex or Claude Code runs the measurement, reads that period's prompts to write
+down what was delivered each day, and hands you the file. The delivery notes are
+saved, so next month it reuses what it already wrote instead of re-deriving it.
 
 You can also name the skill directly — "use dev-hours for last week" — if it does
 not pick it up on its own.
@@ -79,11 +82,11 @@ not pick it up on its own.
 | Deliverable | When to ask for it |
 |---|---|
 | An answer in chat | "how long did X take" — hours per day and project, with the working blocks |
-| Excel workbook | Sending a client a timesheet or an invoice |
+| Excel workbook | Client reconciliation or invoicing, with cost split by agent and model |
 | HTML report | A link the client can open, or a monthly summary you keep |
 
 The workbook has three sheets: **Summary** (headline hours and cost, then per
-project, per week, per model), **Daily** (one row per day and project with the
+project, per week, per agent and model), **Daily** (one row per day and project with the
 working blocks, what was delivered and links to the issues), and **Invoice**
 (hours × an editable rate cell, as live formulas, so the client can see how the
 total is built).
@@ -143,15 +146,17 @@ the skill passes it through for that run.
 
 ## Where the data comes from, and where it goes
 
-- **Reads** `~/.claude/projects/**/*.jsonl` — the transcripts Claude Code already
-  writes on your machine.
+- **Reads** `~/.claude/projects/**/*.jsonl` and
+  `~/.codex/{sessions,archived_sessions}/**/*.jsonl` — the session history Claude
+  Code and Codex already write on your machine. Both are read and merged per
+  project; `--source claude|codex` narrows it to one.
 - **Writes** `~/.dev-hours/<workspace>/` — a parse cache and your daily notes.
 - **Sends** nothing anywhere. The only network call fetches the public
   [LiteLLM price table](https://github.com/BerriAI/litellm) so a newly released
   model gets priced correctly; `DEV_HOURS_NO_PRICING=1` skips even that.
 
-The cache doubles as an archive. Claude Code eventually prunes old transcripts;
-once it does, the cache is the only record left, so entries whose file has
+The cache doubles as an archive. Both agents eventually prune old transcripts;
+once they do, the cache is the only record left, so entries whose file has
 disappeared keep counting instead of silently zeroing out a past month.
 
 The skill also refuses to pad your timesheet with other people's work: delivery

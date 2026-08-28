@@ -13,6 +13,11 @@ The data includes the main session and the transcripts of background subagents
 (`<sessionId>/subagents/**/agent-*.jsonl`). Foreground subagents write into the
 same file as their parent and are merged by timestamp, so nothing is counted twice.
 
+Codex has no subagent concept: one rollout is one timeline, and every record in
+it carries a timestamp, so the same gap rule applies unchanged. Where Claude Code
+and Codex worked on the same project at the same time, the two timelines overlap
+— the sum adds them up, the dedup counts that wall clock once.
+
 Two flavours, both reported:
 
 - **Sum** — parallel agents add up. Five agents working an hour is 5 hours. This
@@ -39,6 +44,17 @@ belongs to.
 - Identical messages in the same project within 5 minutes are retries and are
   counted once.
 
+The timeline is global across sources too: a message typed into Codex five
+minutes after one typed into Claude Code costs those five minutes once.
+
+**What counts as a hand-typed message in Codex.** Depending on the CLI version a
+message shows up as a `user_message` event, or only as the `response_item` that
+went to the model — the same channel the app uses to inject `<app-context>`,
+`<recommended_plugins>`, `<environment_context>`, `<user_instructions>`,
+AGENTS.md contents, automation `<heartbeat>`s and `role: developer` preambles.
+Those injected blocks are dropped: they are the app talking, not the human. When
+both channels record the same message it is credited once.
+
 ## Billable hours (the headline)
 
 The union of the deduplicated agent intervals and the user intervals: the wall
@@ -55,17 +71,39 @@ projects, `total_hours` at the top level for the whole range.
 
 ## Cost
 
-Token counts come from the `usage` field of assistant events, deduplicated by
-`requestId`, split into input, output, cache writes (5 min / 1 h) and cache reads.
-Prices are pulled from the public LiteLLM table **on every run**, with a local
-cache as fallback, so a newly released model does not need a code change.
+For Claude Code, token counts come from the `usage` field of assistant events,
+deduplicated by `requestId`, split into input, output, cache writes (5 min / 1 h)
+and cache reads.
 
-If the output shows `[NO PRICE!]`, that model is not in the table yet: say so in
-the report ("cost for model X not included") rather than guessing a rate.
+For Codex they come from the per-turn `token_count` events. That format reports
+the turn's own usage next to a running session total; the per-turn value is used,
+and only when the running total actually moved, so a re-emitted snapshot is not
+counted twice. Rollouts carry no request id, so the file path plus the turn
+number stands in for one. Three differences follow from how Codex counts:
+
+- `input_tokens` **includes** the cached part, so the split is
+  `input = input − cached`, `cache read = cached`.
+- `output_tokens` already includes reasoning tokens; there is no separate
+  reasoning line.
+- Codex never writes cache, so its **cache write column is always 0**. A Codex-only
+  workspace showing 0 cache writes is correct, not a bug.
+
+Prices are pulled from the public LiteLLM table **on every run**, with a local
+cache and a small built-in gpt-5 table as fallback, so a newly released model
+does not need a code change.
+
+If the output shows `[NO PRICE!]`, that model is not in the table: say so in the
+report ("cost for model X not included") rather than guessing a rate. The usual
+suspects are Codex's internal `codex-auto-review` label — a review pass, not a
+purchasable model — and third-party models routed through Codex.
 
 On a subscription plan this figure is not a bill — it is the equivalent API cost,
 which is what makes it useful evidence of the amount of machine work behind an
-invoice.
+invoice. **Codex is only sold as a subscription**, so its column is always that
+kind of estimate; never present it as an amount OpenAI charged.
+
+The per-model table doubles as the per-source table: `claude-*` is Claude Code,
+`gpt-*` is Codex.
 
 ## Explaining this to a client
 

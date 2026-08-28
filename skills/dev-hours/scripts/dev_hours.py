@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Measure development hours from Claude Code session transcripts.
+"""Measure development hours from coding-agent session transcripts.
 
-Reads the JSONL transcripts under ~/.claude/projects and reports, per day and
-per project, how much time was actually spent -- plus the token usage and its
-equivalent API cost.
+Reads the JSONL history of Claude Code (~/.claude/projects) and Codex
+(~/.codex/sessions) and reports, per day and per project, how much time was
+actually spent -- plus the token usage and its equivalent API cost. Both sources
+are scanned by default and merged per project, so a workspace worked on with
+both agents is one set of numbers, not two (see --source).
 
 Three figures are produced, because "how long did that take" has three honest
 answers when an agent does the typing:
@@ -38,27 +40,28 @@ answers when an agent does the typing:
   across projects again, so it is smaller than the sum of its rows. This is the
   number to put on an invoice.
 
-[Usage and cost] Token counts come from the usage field of assistant events,
-  deduplicated by requestId, and are priced against the public LiteLLM table,
-  fetched on every run (with a local cache as fallback). A model the table does
-  not know is flagged rather than silently priced at zero.
+[Usage and cost] Token counts come from the usage field of assistant events
+  (Claude Code) or the per-turn token_count events (Codex), deduplicated by
+  request, and are priced against the public LiteLLM table, fetched on every run
+  (with a local cache and a small built-in table as fallback). A model the table
+  does not know is flagged rather than silently priced at zero. Codex is sold as
+  a subscription, so its figure is the equivalent API list price, not a bill.
 
 Scope: by default the sessions of the current directory tree, i.e. the workspace
 you run this in. --root-dir points somewhere else without cd-ing.
 
 Cache and history: parse results are cached per session file under
-<data-dir>/<workspace>/events-cache.json, invalidated by mtime+size. Claude Code
-prunes old transcripts; when a file disappears its cached entry is kept and
-still counted, so history that was once measured does not evaporate. Only
---prune-missing deletes those entries; --no-cache recomputes from what is on
-disk (and does not write back).
+<data-dir>/<workspace>/events-cache.json, invalidated by mtime+size and by the
+parser version of the source that wrote them. Agents prune old transcripts; when
+a file disappears its cached entry is kept and still counted, so history that was
+once measured does not evaporate. Only --prune-missing deletes those entries;
+--no-cache recomputes from what is on disk (and does not write back).
 
 Output: a console report by default, --json for machine-readable data (with the
 user prompts of each day, so an LLM can summarise what was delivered), --xlsx
 for a client-facing Excel workbook and --html for a standalone report page.
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -70,10 +73,46 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import load_config, resolve_lang, symbol_for  # noqa: E402
 from i18n import t  # noqa: E402
+from sources import claude as claude_src, codex as codex_src  # noqa: E402
+
+SOURCES = {claude_src.NAME: claude_src, codex_src.NAME: codex_src}
 
 PRICING_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 PRICING_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pricing_cache.json')
 PRICING_MAX_AGE = 24 * 3600  # cache older than this still works, but says so
+
+# Offline floor, so a Codex run without network still prices its tokens instead
+# of reporting zero. LiteLLM (fetched or cached) always wins over this.
+# USD per token, mirroring the LiteLLM field names. The figures are a snapshot
+# of LiteLLM's model_prices_and_context_window.json taken on 2026-08-27; refresh
+# them from that file when it has drifted.
+def _p(inp, out, read):
+    return {'input_cost_per_token': inp, 'output_cost_per_token': out,
+            'cache_read_input_token_cost': read}
+
+
+BUILTIN_PRICES = {
+    'gpt-5': _p(1.25e-06, 1e-05, 1.25e-07),
+    'gpt-5-codex': _p(1.25e-06, 1e-05, 1.25e-07),
+    'gpt-5-mini': _p(2.5e-07, 2e-06, 2.5e-08),
+    'gpt-5-nano': _p(5e-08, 4e-07, 5e-09),
+    'gpt-5.1': _p(1.25e-06, 1e-05, 1.25e-07),
+    'gpt-5.1-codex': _p(1.25e-06, 1e-05, 1.25e-07),
+    'gpt-5.1-codex-max': _p(1.25e-06, 1e-05, 1.25e-07),
+    'gpt-5.1-codex-mini': _p(2.5e-07, 2e-06, 2.5e-08),
+    'gpt-5.2': _p(1.75e-06, 1.4e-05, 1.75e-07),
+    'gpt-5.2-codex': _p(1.75e-06, 1.4e-05, 1.75e-07),
+    'gpt-5.3-codex': _p(1.75e-06, 1.4e-05, 1.75e-07),
+    'gpt-5.4': _p(2.5e-06, 1.5e-05, 2.5e-07),
+    'gpt-5.4-mini': _p(7.5e-07, 4.5e-06, 7.5e-08),
+    'gpt-5.4-nano': _p(2e-07, 1.25e-06, 2e-08),
+    'gpt-5.5': _p(5e-06, 3e-05, 5e-07),
+    'gpt-5.6': _p(4e-06, 2e-05, 4e-07),
+    'gpt-5.6-luna': _p(2e-07, 1.2e-06, 2e-08),
+    'gpt-5.6-sol': _p(4e-06, 2e-05, 4e-07),
+    'gpt-5.6-terra': _p(2e-06, 1.2e-05, 2e-07),
+    'gpt-5.6-cyber': _p(1.25e-05, 7.5e-05, 1.25e-06),
+}
 
 PROMPT_MAX_LEN = 200       # each prompt is truncated to this many characters
 PROMPTS_PER_DAY_MAX = 40   # prompts kept per day per project in --json output
@@ -81,35 +120,6 @@ PROMPTS_PER_DAY_MAX = 40   # prompts kept per day per project in --json output
 
 def parse_ts(s):
     return datetime.fromisoformat(s.replace('Z', '+00:00'))
-
-
-def is_human(ev):
-    if ev.get('type') != 'user':
-        return False
-    origin = ev.get('origin') or {}
-    if origin.get('kind') == 'human':
-        return True
-    if 'origin' not in ev and ev.get('promptSource'):
-        return True
-    return False
-
-
-def human_text(ev):
-    """Hand-typed text of an event, cleaned of command wrappers and reminders."""
-    msg = ev.get('message') or {}
-    c = msg.get('content')
-    if isinstance(c, list):
-        c = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
-    if not isinstance(c, str):
-        return None
-    if '<local-command-stdout>' in c or '<command-message>' in c:
-        return None
-    m = re.search(r'<command-name>(.*?)</command-name>', c)
-    if m:
-        return f'[command] {m.group(1)}'
-    c = re.sub(r'<system-reminder>.*?</system-reminder>', '', c, flags=re.S)
-    c = ' '.join(c.split())
-    return c or None
 
 
 def typing_est(text, th):
@@ -123,14 +133,25 @@ def load_pricing(lang):
     """
     if os.environ.get('DEV_HOURS_NO_PRICING'):
         return None, 'pricing disabled (DEV_HOURS_NO_PRICING)'
+
+    def merged(prices):
+        """LiteLLM on top of the built-in floor, so a miss there still prices."""
+        out = dict(BUILTIN_PRICES)
+        out.update(prices)
+        return out
+
     try:
         with urllib.request.urlopen(PRICING_URL, timeout=20) as r:
             full = json.load(r)
+        # Keep what these two agents actually run on; the rest of that table
+        # is noise for this tool.
         fresh = {k: v for k, v in full.items()
-                 if 'claude' in k and isinstance(v, dict) and 'input_cost_per_token' in v}
+                 if 'claude' in k or k.startswith(('gpt-', 'openai/'))}
+        fresh = {k: v for k, v in fresh.items()
+                 if isinstance(v, dict) and isinstance(v.get('input_cost_per_token'), (int, float))}
         with open(PRICING_CACHE, 'w') as f:
             json.dump({'fetched_at': datetime.now(timezone.utc).isoformat(), 'prices': fresh}, f)
-        return fresh, t('price.online', lang)
+        return merged(fresh), t('price.online', lang)
     except Exception as e:
         if os.path.exists(PRICING_CACHE):
             with open(PRICING_CACHE) as f:
@@ -139,19 +160,30 @@ def load_pricing(lang):
             note = t('price.cache', lang, age=age_h)
             if age_h * 3600 > PRICING_MAX_AGE:
                 note += t('price.cache.stale', lang)
-            return cache['prices'], t('price.fetch_failed', lang, note=note, err=type(e).__name__)
-        return None, t('price.none', lang, err=type(e).__name__)
+            return merged(cache['prices']), t('price.fetch_failed', lang, note=note,
+                                              err=type(e).__name__)
+        return dict(BUILTIN_PRICES), t('price.builtin', lang, err=type(e).__name__)
+
+
+def _norm_model(name):
+    return re.sub(r'[.\-_@]', '', name.split('/')[-1]).lower()
 
 
 def resolve_price(pricing, model):
     """Model id -> price entry, or None. Never guesses a price."""
     if not pricing:
         return None
-    for k in (model, f'anthropic.{model}', f'anthropic/{model}', f'claude-{model}'):
+    for k in (model, f'anthropic.{model}', f'anthropic/{model}', f'claude-{model}',
+              f'openai/{model}', f'gpt-{model}'):
         if k in pricing:
             return pricing[k]
-    cands = [k for k in pricing if model in k]
-    return pricing[min(cands, key=len)] if cands else None
+    # Providers spell the same model differently (gpt-5.2-codex / gpt-5-2-codex,
+    # vendor prefixes); compare on a normalised form before giving up.
+    norm = _norm_model(model)
+    cands = [k for k in pricing if _norm_model(k) == norm]
+    if not cands:
+        cands = [k for k in pricing if model in k]
+    return pricing[min(cands, key=lambda k: (len(k), k))] if cands else None
 
 
 def usage_cost(p, u):
@@ -172,40 +204,9 @@ def fmt_tok(n):
     return str(int(n))
 
 
-def parse_file(path, is_subagent):
-    """Parse one session transcript into compact, JSON-cacheable records."""
-    events, usage = [], []
-    with open(path) as f:
-        for line in f:
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            ts = ev.get('timestamp')
-            if not ts or ev.get('type') not in ('user', 'assistant', 'attachment', 'system', 'progress'):
-                continue
-            # In a subagent transcript, 'user' messages are the parent agent's
-            # instructions -- not a human typing.
-            h = (not is_subagent) and is_human(ev)
-            events.append([ts, h, human_text(ev) if h else None])
-            if ev.get('type') == 'assistant':
-                msg = ev.get('message') or {}
-                model, u = msg.get('model'), msg.get('usage')
-                if model and model != '<synthetic>' and u:
-                    rid = ev.get('requestId') or msg.get('id') or ev.get('uuid')
-                    cc = u.get('cache_creation') or {}
-                    c5, c1 = cc.get('ephemeral_5m_input_tokens'), cc.get('ephemeral_1h_input_tokens')
-                    if c5 is None and c1 is None:  # older format has no 5m/1h split
-                        c5, c1 = u.get('cache_creation_input_tokens', 0) or 0, 0
-                    usage.append([rid, ts, model,
-                                  u.get('input_tokens', 0) or 0, u.get('output_tokens', 0) or 0,
-                                  c5 or 0, c1 or 0, u.get('cache_read_input_tokens', 0) or 0])
-    return {'events': events, 'usage': usage}
-
-
 def build_parser():
     ap = argparse.ArgumentParser(
-        description='Measure development hours from Claude Code session transcripts.')
+        description='Measure development hours from Claude Code and Codex session history.')
     ap.add_argument('--since', help='YYYY-MM-DD, inclusive')
     ap.add_argument('--until', help='YYYY-MM-DD, inclusive')
     ap.add_argument('--json', action='store_true',
@@ -219,8 +220,12 @@ def build_parser():
                          '(default: <data-dir>/<workspace>/summaries.json)')
     ap.add_argument('--root-dir', default=os.getcwd(),
                     help='workspace to measure; decides which sessions are scanned (default: cwd)')
-    ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'),
+    ap.add_argument('--source', choices=['claude', 'codex', 'auto'], default='auto',
+                    help='which agent history to read (default: auto = both, merged per project)')
+    ap.add_argument('--root', default=claude_src.DEFAULT_ROOT,
                     help='where Claude Code keeps its session transcripts')
+    ap.add_argument('--codex-root', default=codex_src.DEFAULT_ROOT,
+                    help='Codex home holding sessions/ and archived_sessions/ ($CODEX_HOME)')
     ap.add_argument('--prefix', help='session directory prefix (derived from --root-dir by default)')
     ap.add_argument('--data-dir', default=os.path.expanduser('~/.dev-hours'),
                     help='local data directory for the cache and summaries')
@@ -258,7 +263,7 @@ def main():
     until = datetime.strptime(args.until, '%Y-%m-%d').replace(tzinfo=TZ) + timedelta(days=1) if args.until else None
 
     root_dir = os.path.abspath(args.root_dir)
-    prefix = args.prefix or re.sub(r'[^A-Za-z0-9]', '-', root_dir)
+    prefix = args.prefix or claude_src.prefix_for(root_dir)
     scope = os.path.basename(root_dir)
     scope_dir = os.path.join(args.data_dir, scope)
     os.makedirs(scope_dir, exist_ok=True)
@@ -270,16 +275,6 @@ def main():
                 cache = json.load(f)
         except Exception:
             cache = {}
-
-    def proj_name(dirname):
-        rest = dirname[len(prefix):]
-        if not rest:
-            return '(root)'
-        rest = rest.lstrip('-')
-        for marker in ('--claude-worktrees', '-worktrees'):
-            if marker in rest:
-                rest = rest.split(marker)[0].rstrip('-')
-        return rest
 
     days = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))  # day -> proj -> [agent, user]
     human_msgs = []    # (t, project, full text) global timeline
@@ -314,48 +309,81 @@ def main():
                 days[t1.astimezone(TZ).strftime('%Y-%m-%d')][pname][0] += gap
                 intervals.append((t0, t1, pname, 'agent'))
 
-    def path_meta(path):
-        """(project, is_subagent) from a transcript path -- works for deleted files too."""
-        parts = os.path.relpath(path, args.root).split(os.sep)
-        return proj_name(parts[0]), ('subagents' in parts)
+    # Which histories to read, and where each one lives. 'auto' skips a source
+    # whose home is not on this machine.
+    roots = {claude_src.NAME: args.root, codex_src.NAME: args.codex_root}
+    requested = [n for n in SOURCES if args.source in (n, 'auto')]
+    scan = [n for n in requested if args.source != 'auto' or os.path.isdir(roots[n])]
+
+    def entry_source(ent):
+        """Cache entries written before --source existed are Claude Code's."""
+        return ent.get('source', claude_src.NAME)
+
+    def session_key(source, path):
+        """What makes two records the same session, when the path cannot say.
+
+        Codex names a rollout after its session and archives it by copying or
+        moving the file into archived_sessions/, so one session shows up under
+        two paths -- and the cache, keyed by path, would count it twice: once
+        from disk and once from the entry the old path left behind. The
+        filename is the identity there. A Claude Code transcript stays where it
+        was written and the same filename may legitimately exist under two
+        projects, so for it the path is the identity.
+        """
+        return (source, os.path.basename(path) if source == codex_src.NAME else path)
 
     # Pass A: agent hours per session, and collect human messages (parsing is cached)
-    scanned = set()
-    for d in sorted(glob.glob(os.path.join(args.root, prefix + '*'))):
-        if not os.path.isdir(d):
-            continue
-        pname = proj_name(os.path.basename(d))
-        # Top level = main sessions. <sessionId>/subagents/ holds background
-        # subagent runs and may nest (subagents/workflows/wf_xxx/agent-*.jsonl),
-        # hence the recursive glob; the set guards against double counting.
-        session_files = [(jf, False) for jf in glob.glob(os.path.join(d, '*.jsonl'))]
-        sub_files = set(glob.glob(os.path.join(d, '*', 'subagents', '**', '*.jsonl'), recursive=True))
-        session_files += [(jf, True) for jf in sorted(sub_files)]
-        for jf, is_subagent in session_files:
+    scanned, counted = set(), set()
+    for sname in scan:
+        mod, sroot = SOURCES[sname], roots[sname]
+        for jf, pname, is_subagent in mod.iter_sessions(sroot, root_dir, prefix):
             scanned.add(jf)
-            st = os.stat(jf)
+            counted.add(session_key(sname, jf))
+            try:
+                st = os.stat(jf)
+            except OSError:
+                continue
             ent = cache.get(jf)
-            if ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size:
+            # Reuse only when the file is untouched *and* the cached record came
+            # from this source's current parser.
+            if (ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
+                    and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION):
                 data = ent['data']   # unchanged -> reuse; changed -> reparse and overwrite
             else:
-                data = parse_file(jf, is_subagent)
-                cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'data': data}
+                data = mod.parse(jf, is_subagent)
+                cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
+                             'source': sname, 'project': pname, 'data': data}
                 cache_dirty = True
             consume(pname, data)
 
-    # Claude Code prunes old transcripts. A missing file does not mean the work
+    # Coding agents prune old transcripts. A missing file does not mean the work
     # never happened: entries already parsed are kept and still counted, so
-    # rerunning the same range does not silently erase history.
-    archived = sorted(k for k in cache if k not in scanned)
-    if archived and args.prune_missing:
-        for k in archived:
+    # rerunning the same range does not silently erase history. Only the sources
+    # being read this run take part, so --source claude does not resurrect Codex.
+    # A source whose home is missing is skipped above, but its cached history
+    # is not: that is exactly the case this archive exists for. What is *not*
+    # archived history is a Codex rollout that merely moved into
+    # archived_sessions/ and left its old path in the cache -- session_key sees
+    # that it was already read this run.
+    missing = sorted(k for k in cache
+                     if k not in scanned and entry_source(cache[k]) in requested)
+    if missing and args.prune_missing:
+        for k in missing:
             del cache[k]
         cache_dirty = True
-        archived = []
-    else:
-        for k in archived:
-            pname, _ = path_meta(k)
-            consume(pname, cache[k]['data'])
+        missing = []
+    archived = []
+    for k in missing:
+        ent = cache[k]
+        key = session_key(entry_source(ent), k)
+        if key in counted:
+            continue     # the same session was already read, under another path
+        counted.add(key)
+        archived.append(k)
+        # Codex rollout paths carry no project, so every entry written since
+        # --source records one; older Claude entries are read off the path.
+        consume(ent.get('project') or claude_src.project_of_path(k, args.root, prefix),
+                ent['data'])
     if cache_dirty and not args.no_cache:
         tmp = cache_path + '.tmp'
         with open(tmp, 'w') as f:

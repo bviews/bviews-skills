@@ -6,7 +6,7 @@
 
 | Skill | 干什么的 |
 |---|---|
-| [dev-hours](skills/dev-hours) | 从 Claude Code 的 session 转录里算出工时和 token 成本，直接生成能发给客户的工时明细。 |
+| [dev-hours](skills/dev-hours) | 从 Claude Code 和 Codex 的 session 记录里算出工时和 token 成本，直接生成能发给客户的工时明细。 |
 
 ---
 
@@ -17,6 +17,8 @@
 转录里其实都记着。每条消息、每个工具返回都带时间戳。你问一句工时，它按天、按项目算给你，顺带把当天交付了什么写清楚。
 
 ![报告样例](docs/screenshots/report.zh.png)
+
+示例同时包含 Claude Code 与 Codex，报告会在模型表和每日明细里直接标出来源。
 
 ## 安装
 
@@ -58,7 +60,7 @@ npx skills add bviews/bviews-skills
 
 > 这个项目的 API 成本花了多少
 
-Claude 会跑统计、读那段时间的 prompt 归纳出每天交付了什么，再把文件给你。交付说明会存下来，下个月再统计，写过的日期直接复用，不会重写一遍。
+Codex 或 Claude Code 会跑统计、读那段时间的 prompt 归纳出每天交付了什么，再把文件给你。交付说明会存下来，下个月再统计，写过的日期直接复用，不会重写一遍。
 
 它要是没自己认出来，点名也行——"用 dev-hours 统计上周"。
 
@@ -67,10 +69,10 @@ Claude 会跑统计、读那段时间的 prompt 归纳出每天交付了什么�
 | 产出 | 什么时候要 |
 |---|---|
 | 对话里直接答 | "这个功能花了多久"——按天按项目的工时，带具体工作时段 |
-| Excel 表格 | 要发客户对账、开票 |
+| Excel 表格 | 要发客户对账、开票；汇总页按 Agent 与模型拆分成本 |
 | HTML 报告 | 给客户一个能打开的链接，或者自己留档的月度总结 |
 
-表格有三个 sheet：**汇总**（总工时和成本，再按项目、按周、按模型拆开）、**每日明细**（一行一个「日期 × 项目」，带工作时段、交付内容、issue 链接）、**对账单**（工时 × 可编辑的时薪单元格，金额是活公式，客户能自己看总额怎么来的）。
+表格有三个 sheet：**汇总**（总工时和成本，再按项目、按周、按 Agent 与模型拆开）、**每日明细**（一行一个「日期 × 项目」，带工作时段、交付内容、issue 链接）、**对账单**（工时 × 可编辑的时薪单元格，金额是活公式，客户能自己看总额怎么来的）。
 
 ![每日明细 sheet](docs/screenshots/workbook-daily.zh.png)
 
@@ -116,11 +118,13 @@ Claude 会跑统计、读那段时间的 prompt 归纳出每天交付了什么�
 
 ## 数据从哪来，又去哪
 
-- **读** `~/.claude/projects/**/*.jsonl`，也就是 Claude Code 本来就在你机器上写的转录。
+- **读** `~/.claude/projects/**/*.jsonl` 和 `~/.codex/{sessions,archived_sessions}/**/*.jsonl`，
+  也就是 Claude Code 和 Codex 本来就在你机器上写的会话记录。两边默认都读，按项目合并；
+  `--source claude|codex` 可以只看其中一个。
 - **写** `~/.dev-hours/<工作区>/`，一份解析缓存加你的每日交付说明。
 - **不往任何地方发数据**。唯一的联网是拉 [LiteLLM 公开定价表](https://github.com/BerriAI/litellm)，好让新上线的模型也能算对价钱；`DEV_HOURS_NO_PRICING=1` 可以连这一步也关掉。
 
-缓存同时也是存档。Claude Code 会过期清理老转录，清掉之后这份缓存就是仅剩的记录，所以文件没了的会话仍然照常计入，不会让上个月的工时凭空归零。
+缓存同时也是存档。两个 Agent 都会过期清理老转录，清掉之后这份缓存就是仅剩的记录，所以文件没了的会话仍然照常计入，不会让上个月的工时凭空归零。
 
 它也不会拿别人的活给你充数：交付说明只能来自你自己的转录，不许去扫仓库的 commit 和 PR 来"补全"。规则写在 [`references/attribution.md`](skills/dev-hours/references/attribution.md)。
 

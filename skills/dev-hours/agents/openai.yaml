@@ -1,0 +1,4 @@
+interface:
+  display_name: "Development Hours"
+  short_description: "Measure Claude Code and Codex work by day and project"
+  default_prompt: "Use $dev-hours to report this workspace's development hours for the requested date range."

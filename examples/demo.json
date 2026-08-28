@@ -46,7 +46,7 @@
   "2026-03-02": {
    "storefront": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 49,
       "input": 288,
       "output": 143677,
@@ -83,7 +83,7 @@
   "2026-03-03": {
    "storefront": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 188,
       "input": 784,
       "output": 197487,
@@ -109,7 +109,7 @@
    },
    "billing-api": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 218,
       "input": 449,
       "output": 51457,
@@ -146,7 +146,7 @@
   "2026-03-04": {
    "billing-api": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 109,
       "input": 685,
       "output": 212725,
@@ -172,7 +172,7 @@
    },
    "ops-dashboard": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 113,
       "input": 332,
       "output": 94910,
@@ -246,7 +246,7 @@
       "cache_read": 7445991,
       "cost_usd": 7.74
      },
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 193,
       "input": 253,
       "output": 56838,
@@ -283,7 +283,7 @@
       "cache_read": 10883767,
       "cost_usd": 20.27
      },
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 217,
       "input": 365,
       "output": 165353,
@@ -311,7 +311,7 @@
   "2026-03-10": {
    "billing-api": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 101,
       "input": 610,
       "output": 89438,
@@ -374,7 +374,7 @@
   "2026-03-11": {
    "billing-api": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 191,
       "input": 676,
       "output": 201929,
@@ -428,7 +428,7 @@
    },
    "storefront": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 78,
       "input": 376,
       "output": 67108,
@@ -456,7 +456,7 @@
   "2026-03-13": {
    "storefront": {
     "models": {
-     "claude-fable-5": {
+     "gpt-5.6-sol": {
       "requests": 153,
       "input": 533,
       "output": 190570,

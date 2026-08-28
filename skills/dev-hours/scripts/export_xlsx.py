@@ -58,6 +58,20 @@ def _fmt_tok(n):
     return str(int(n))
 
 
+def _agent_kind(model):
+    """Return a display-only source label inferred from the model id."""
+    name = model.lower().split('/')[-1]
+    if name.startswith('claude'):
+        return 'claude'
+    if name.startswith('gpt-') or 'codex' in name:
+        return 'codex'
+    return 'other'
+
+
+def _agent_name(model, lang):
+    return t(f'r.agent.{_agent_kind(model)}', lang)
+
+
 def _print_setup(ws):
     """Landscape, scaled to one page wide, header row repeated -- so printing the
     sheet or saving it as PDF gives the client something readable."""
@@ -158,8 +172,9 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
     ws.sheet_view.showGridLines = False
     _print_setup(ws)
     ws.column_dimensions['A'].width = 30
-    for col in 'BCDEFG':
+    for col in 'BCDEFGH':
         ws.column_dimensions[col].width = 14
+    ws.column_dimensions['B'].width = 24
     r = 1
     ws.cell(row=r, column=1, value=title).font = H1
     r += 1
@@ -219,16 +234,22 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
 
     ws.cell(row=r, column=1, value=t('r.h.by_model', lang)).font = H2
     r += 1
-    r = _table(ws, r, [t('r.col.model', lang), t('r.col.requests', lang), t('r.col.input', lang),
+    r = _table(ws, r, [t('r.col.agent', lang), t('r.col.model', lang),
+                       t('r.col.requests', lang), t('r.col.input', lang),
                        t('r.col.output', lang), t('r.col.cache_write', lang),
                        t('r.col.cache_read', lang), t('r.col.cost', lang)])
-    for m in sorted(model, key=lambda m: -model[m]['cost']):
+    ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left', vertical='center')
+    source_order = {'claude': 0, 'codex': 1, 'other': 2}
+    for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
         v = model[m]
         cost = t('r.noprice', lang) if v.get('no_price') else round(v['cost'], 2)
-        r = _row(ws, r, [m, int(v['requests']), _fmt_tok(v['input']), _fmt_tok(v['output']),
+        r = _row(ws, r, [_agent_name(m, lang), m, int(v['requests']),
+                         _fmt_tok(v['input']), _fmt_tok(v['output']),
                          _fmt_tok(v['cache_write_5m'] + v['cache_write_1h']),
                          _fmt_tok(v['cache_read']), cost],
-                 [None, '#,##0', None, None, None, None, money0 if not v.get('no_price') else None])
+                 [None, None, '#,##0', None, None, None, None,
+                  money0 if not v.get('no_price') else None])
+        ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left')
     r += 1
     note = ws.cell(row=r, column=1, value=t('r.footer', lang,
                                             agent_gap=cfg.get('thresholds', {}).get('agent_gap_max', 600) // 60,
@@ -236,7 +257,7 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
                    .replace('&gt;', '>'))
     note.font = MUTED
     note.alignment = Alignment(wrap_text=True, vertical='top')
-    ws.merge_cells(start_row=r, start_column=1, end_row=r + 4, end_column=7)
+    ws.merge_cells(start_row=r, start_column=1, end_row=r + 4, end_column=8)
 
     # ---------- Daily ----------
     ws = wb.create_sheet(t('x.sheet.daily', lang))

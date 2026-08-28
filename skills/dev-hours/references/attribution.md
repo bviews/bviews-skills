@@ -52,22 +52,35 @@ for d in sorted(s):
   [ "$a" != "$me" ] && echo "suspicious: $day $proj $repo#$num author=$a"
 done
 
-# then look the suspicious ones up in the transcripts
-find ~/.claude/projects -maxdepth 1 -type d -name '*<workspace>*' -print0 \
-  | xargs -0 -I{} find {} -name '*.jsonl' | xargs grep -l '<branch-or-author>' | wc -l
+# then look the suspicious ones up in the transcripts -- both agents
+{ find ~/.claude/projects -maxdepth 1 -type d -name '*<workspace>*' -print0 \
+    | xargs -0 -I{} find {} -name '*.jsonl'
+  find "${CODEX_HOME:-$HOME/.codex}/sessions" "${CODEX_HOME:-$HOME/.codex}/archived_sessions" \
+    -name '*.jsonl' 2>/dev/null
+} | xargs grep -l '<branch-or-author>' | wc -l
 ```
+
+The Codex half is not filtered by workspace — its rollouts are stored by date,
+and the `cwd` lives inside the file — so it looks across every project. For this
+check that is the safe direction: a hit still has to be read to see whether it is
+your session.
 
 A hit count of zero means it never entered your sessions.
 
 ## Never lose hours you already reported
 
-Claude Code prunes old transcripts. A file being gone does not mean the work never
+Coding agents prune old transcripts. A file being gone does not mean the work never
 happened. The rule: **what has already been measured can be replaced by a new
 calculation, never erased by an absence of data.**
 
-- **The numbers**: `dev_hours.py` handles this. A transcript that is still on disk
-  and changed gets reparsed; one that has been pruned keeps its cached record and
-  keeps counting. It prints `history preserved: N session file(s)…` when that
+- **The numbers**: `dev_hours.py` handles this, for both Claude Code and Codex. A
+  transcript that is still on disk and changed gets reparsed; one that has been
+  pruned keeps its cached record and keeps counting. Cache entries written before
+  Codex support existed are read as Claude Code records and keep counting too, and
+  a source whose home directory is missing from this machine still contributes its
+  archived history. A Codex rollout that Codex moved from `sessions/` into
+  `archived_sessions/` is recognised as the same session by its filename, so it is
+  counted once, not twice. It prints `history preserved: N session file(s)…` when that
   happens, so rerunning the same range never zeroes out a past day.
 - **Do not reach for `--no-cache`.** It recomputes from what is on disk only, so
   pruned sessions vanish from that run. (It does not write back, so the archive

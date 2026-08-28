@@ -36,7 +36,7 @@ DELIVERIES = {
         'Alerting wired up for stuck shipments.',
     ],
 }
-MODELS = ['claude-fable-5', 'claude-sonnet-5']
+MODELS = ['gpt-5.6-sol', 'claude-sonnet-5']
 
 # The Chinese sample is the same data with the client-facing text swapped.
 ZH_PROJECTS = {'storefront': '商城前台', 'billing-api': '计费服务', 'ops-dashboard': '运营后台'}

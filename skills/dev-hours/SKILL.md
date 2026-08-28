@@ -1,12 +1,15 @@
 ---
 name: dev-hours
-description: Measure development hours from Claude Code session transcripts — agent hours (throughput and wall clock), user hours, billable total and token cost — per day and per project, then turn them into a client-ready report (Markdown, HTML or Excel timesheet/invoice). 统计开发工时（Agent 双口径 + 用户工时 + 总时长）与 token 成本，按天 × 项目输出明细，生成可交付客户的工时报告与对账单。Use when the user asks how long work took, wants a timesheet, a daily/weekly report, an invoice, or asks 统计工时 / 工时报告 / 对账.
+description: Measure Claude Code and Codex development time from local session history, including agent throughput and wall-clock hours, user hours, billable time, token cost, and client-ready Markdown, HTML, or Excel reports. Use for timesheets, invoices, daily or weekly work reports, or requests such as 统计工时、工时报告、对账。
 ---
 
 # Development hours
 
-Counts real working time from the Claude Code session transcripts under
-`~/.claude/projects/`, and writes up what was delivered each day.
+Counts real working time from the session history of the coding agents on this
+machine — Claude Code (`~/.claude/projects/`) and Codex (`~/.codex/sessions/`) —
+and writes up what was delivered each day. Both are read by default and merged
+per project, so a workspace worked on with both agents produces one set of
+numbers.
 
 `{skill}` below is the directory this SKILL.md lives in.
 
@@ -27,8 +30,8 @@ Counts real working time from the Claude Code session transcripts under
   reach for `--root-dir` unless the user cannot cd (it is an escape hatch).
 - Local data lives in `~/.dev-hours/<workspace>/`, independent of where you run from:
   - `events-cache.json` — incremental parse cache **and the archive of past
-    hours**. Claude Code prunes old transcripts; once pruned, this file is the
-    only remaining record. Maintained automatically.
+    hours**, for both sources. Agents prune old transcripts; once pruned, this
+    file is the only remaining record. Maintained automatically.
   - `summaries.json` — daily delivery notes, `{date: {project: {"s": text, "refs": [[label, url]]}}}`,
     written by this skill (see step 4).
 - Both files are **updated incrementally, never rewritten wholesale**. Do not
@@ -38,6 +41,32 @@ Counts real working time from the Claude Code session transcripts under
   hourly rate, client name, issue-repo mapping and the counting thresholds. Read
   it before writing summaries; it tells you which repo an issue number belongs to
   and which language to write in.
+
+## Codex sessions
+
+Codex is read the same way and needs no extra flags — but three things about it
+are worth knowing before you quote a number from it:
+
+- **Where it comes from.** `~/.codex/sessions/` and `~/.codex/archived_sessions/`
+  (`$CODEX_HOME`, or `--codex-root`). Codex names its rollouts by date, not by
+  workspace, so a session belongs to a project by the `cwd` it recorded — the
+  same "current directory and its subdirectories" scope as everywhere else.
+- **Cost is a reference figure, not a bill.** Codex is sold as a subscription;
+  the tool prices its tokens at OpenAI's public API list rates, exactly as it
+  does for a Claude subscription. Say so when a client asks. A model the price
+  table does not know (Codex's internal `codex-auto-review` label, or a
+  third-party model routed through Codex) shows as `[NO PRICE!]` and is left out
+  of the total rather than counted as free.
+- **Reports show the source directly.** HTML and Excel model tables label rows as
+  Claude Code or Codex; the console keeps the model id visible (`claude-*` or
+  `gpt-*`). Unknown or third-party model ids are labelled Other rather than
+  assigned to the wrong agent.
+
+Codex can run multiple tasks or delegated child agents concurrently. Each
+matching rollout is a separate timeline: agent "sum" adds the timelines while
+"dedup" merges their overlap. Use `--source claude` or `--source codex` to
+measure one agent alone; `auto` (the default) reads both and skips whichever is
+not installed.
 
 ## Language
 
@@ -154,6 +183,7 @@ inside it do not disagree.
 | `--html PATH` | standalone HTML report |
 | `--rate N` / `--currency X` | invoice rate and currency |
 | `--lang en\|zh` | output language (default `zh`; see **Language** above) |
+| `--source claude\|codex\|auto` | which agent history to read (default `auto` = both) |
 | `--client NAME` / `--title TEXT` | what the report says at the top |
 | `--no-cache` | recompute from what is on disk (loses pruned history — see attribution.md) |
 | `--prune-missing` | **destructive**: drop archived sessions from the cache |

@@ -118,6 +118,20 @@ def _fmt_tok(n):
     return str(int(n))
 
 
+def _agent_kind(model):
+    """Return a display-only source label inferred from the model id."""
+    name = model.lower().split('/')[-1]
+    if name.startswith('claude'):
+        return 'claude'
+    if name.startswith('gpt-') or 'codex' in name:
+        return 'codex'
+    return 'other'
+
+
+def _agent_name(model, lang):
+    return t(f'r.agent.{_agent_kind(model)}', lang)
+
+
 def _hm(hhmm):
     h, m = hhmm.split(':')
     return int(h) + int(m) / 60
@@ -217,11 +231,12 @@ def render(data, summaries, lang=None):
                   f'<td class="n">{sym}{TC:,.0f}</td></tr>')
 
     model_rows = ''
-    for m in sorted(model, key=lambda m: -model[m]['cost']):
+    source_order = {'claude': 0, 'codex': 1, 'other': 2}
+    for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
         v = model[m]
         cost = (f'<span class="warn">{t("r.noprice", lang)}</span>' if v.get('no_price')
                 else f'{sym}{v["cost"]:,.0f}')
-        model_rows += (f'<tr><th scope="row">{html.escape(m)}</th>'
+        model_rows += (f'<tr><td>{_agent_name(m, lang)}</td><th scope="row">{html.escape(m)}</th>'
                        f'<td class="n">{int(v["requests"]):,}</td><td class="n">{_fmt_tok(v["input"])}</td>'
                        f'<td class="n">{_fmt_tok(v["output"])}</td>'
                        f'<td class="n">{_fmt_tok(v["cache_write_5m"]+v["cache_write_1h"])}</td>'
@@ -264,7 +279,8 @@ def render(data, summaries, lang=None):
         for p in sorted(projs, key=lambda p: -(projs[p]['agent_hours'] + projs[p]['user_hours'])):
             v = projs[p]
             models = ' · '.join(
-                f'{html.escape(m)} {int(mv["requests"])}req/out {_fmt_tok(mv["output"])}/'
+                f'{_agent_name(m, lang)} / {html.escape(m)} '
+                f'{int(mv["requests"])}req/out {_fmt_tok(mv["output"])}/'
                 + (f'{sym}{mv["cost_usd"]:.0f}' if mv['cost_usd'] is not None
                    else f'<span class="warn">{t("r.noprice", lang)}</span>')
                 for m, mv in sorted(v.get('models', {}).items()))
@@ -342,7 +358,7 @@ def render(data, summaries, lang=None):
 <p class="footnote">{t('r.footnote.dedup', lang)}</p>
 <h2>{t('r.h.by_model', lang)}</h2>
 <div class="tablebox"><table>
-<thead><tr><th>{t('r.col.model', lang)}</th>
+<thead><tr><th>{t('r.col.agent', lang)}</th><th>{t('r.col.model', lang)}</th>
 <th style="text-align:right">{t('r.col.requests', lang)}</th>
 <th style="text-align:right">{t('r.col.input', lang)}</th>
 <th style="text-align:right">{t('r.col.output', lang)}</th>

@@ -36,8 +36,8 @@ STRINGS = {
     },
     'con.sec.project': {'en': '=== By project ===', 'zh': '=== 按项目汇总 ==='},
     'con.sec.model': {
-        'en': '=== By model (estimated at API list prices) ===',
-        'zh': '=== 按模型汇总 (API 定价估算) ===',
+        'en': '=== By agent and model (estimated at API list prices) ===',
+        'zh': '=== 按 Agent 与模型汇总 (API 定价估算) ===',
     },
     'con.sec.week': {'en': '=== By week (starting Monday) ===', 'zh': '=== 按周汇总 (周一起始) ==='},
     'con.day.line': {
@@ -79,6 +79,12 @@ STRINGS = {
         'en': 'no pricing data (fetch failed: {err}, no local cache)',
         'zh': '无定价数据(拉取失败: {err}, 且无本地缓存)',
     },
+    'price.builtin': {
+        'en': 'built-in table only (fetch failed: {err}, no local cache) -- '
+              'covers the gpt-5 family, other models show as unpriced',
+        'zh': '仅内置定价表(拉取失败: {err}, 且无本地缓存) -- '
+              '覆盖 gpt-5 系列, 其余模型显示为无定价',
+    },
 
     # ---- shared report vocabulary (HTML + Excel) ----
     'r.title': {'en': '{scope} development hours', 'zh': '{scope} 开发工时报告'},
@@ -104,7 +110,10 @@ STRINGS = {
     'r.card.cost': {'en': 'Estimated API cost', 'zh': 'API 成本估算'},
     'r.card.cost.note': {'en': 'equivalent cost at list prices', 'zh': '按 API 定价的等价成本'},
     'r.h.by_project': {'en': 'By project', 'zh': '按项目'},
-    'r.h.by_model': {'en': 'By model (estimated at API list prices)', 'zh': '按模型（API 定价估算）'},
+    'r.h.by_model': {
+        'en': 'By agent and model (estimated at API list prices)',
+        'zh': '按 Agent 与模型（API 定价估算）',
+    },
     'r.h.by_week': {'en': 'By week', 'zh': '按周'},
     'r.h.daily': {'en': 'Daily detail (newest first, timeline {a:02d}:00-{b:02d}:00)',
                   'zh': '每日明细（新→旧，时间轴 {a:02d}:00–{b:02d}:00）'},
@@ -118,6 +127,7 @@ STRINGS = {
     'r.col.user': {'en': 'User h', 'zh': '用户 h'},
     'r.col.total': {'en': 'Billable h', 'zh': '总时长 h'},
     'r.col.cost': {'en': 'Cost', 'zh': '成本'},
+    'r.col.agent': {'en': 'Agent', 'zh': 'Agent'},
     'r.col.model': {'en': 'Model', 'zh': '模型'},
     'r.col.requests': {'en': 'Requests', 'zh': '请求数'},
     'r.col.input': {'en': 'Input', 'zh': '输入'},
@@ -133,6 +143,9 @@ STRINGS = {
     'r.total': {'en': 'Total', 'zh': '总计'},
     'r.dedup': {'en': 'dedup', 'zh': '去重'},
     'r.noprice': {'en': 'no price', 'zh': '无定价'},
+    'r.agent.claude': {'en': 'Claude Code', 'zh': 'Claude Code'},
+    'r.agent.codex': {'en': 'Codex', 'zh': 'Codex'},
+    'r.agent.other': {'en': 'Other', 'zh': '其他'},
     'r.footnote.dedup': {
         'en': '* On the total row the dedup / billable columns are merged across projects '
               '(work done on two projects at once is counted once), so they are smaller than the '
@@ -142,21 +155,25 @@ STRINGS = {
               '总时长 = Agent 去重区间与用户区间的并集（人盯着 Agent 干活的重叠部分只算一次）。',
     },
     'r.footer': {
-        'en': 'Method: agent hours cover the main session plus background subagent transcripts; '
+        'en': 'Method: agent hours cover every matching session or rollout timeline, including '
+              'background or delegated work when it is recorded separately; '
               '"sum" adds up parallel agents (a measure of work performed), "dedup" merges parallel '
               'intervals (a measure of wall clock), gaps over {agent_gap} min count as idle. '
               'User hours come from a global cross-project message timeline (leaving for more than '
               '{user_gap} min earns a fixed credit; every message counts at least its typing estimate). '
               'Billable hours = the union of deduplicated agent intervals and user intervals. '
               'Cost = token usage deduplicated by requestId x the LiteLLM price table (on a subscription '
-              'plan this is the equivalent API cost, not an invoice). Source: Claude Code session '
-              'transcripts under ~/.claude/projects, via the dev-hours skill.',
-        'zh': '口径：Agent 工时含主会话与后台 subagent 的执行记录，「叠加」= 并行代理各自累加（度量执行工作量），'
+              'plan this is the equivalent API cost, not an invoice). Sources: Claude Code '
+              'transcripts under ~/.claude/projects and Codex rollouts under '
+              '~/.codex/{{sessions,archived_sessions}}, via the dev-hours skill.',
+        'zh': '口径：Agent 工时覆盖所有匹配的会话或 rollout 时间线，包含被单独记录的后台或委派任务；'
+              '「叠加」= 并行代理各自累加（度量执行工作量），'
               '「去重」= 并行区间合并（度量墙钟占用），挂起 &gt;{agent_gap}min 不计；'
               '用户工时 = 跨项目全局消息时间线（离开 &gt;{user_gap}min 记补偿，含打字估算下限）；'
               '总时长 = Agent 去重区间 ∪ 用户区间再去重，即这段时间实际被占用的墙钟；'
               '成本 = 按 requestId 去重的 token 用量 × LiteLLM 定价表（实际为订阅套餐，此为等价 API 成本参考）。'
-              '数据源：~/.claude/projects 会话记录（含 subagents 转录），由 dev-hours skill 生成。',
+              '数据源：~/.claude/projects 下的 Claude Code 会话，以及 '
+              '~/.codex/{{sessions,archived_sessions}} 下的 Codex rollout，由 dev-hours skill 生成。',
     },
 
     # ---- Excel workbook (export_xlsx.py) ----
