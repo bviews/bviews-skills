@@ -836,6 +836,74 @@ class ClaudeSlashCommandTest(Fixture):
         self.assertEqual(day['prompts'], ['run the tests'])
 
 
+class ClaudeProjectWakeTest(Fixture):
+    """A Claude Code Project's session: people speak through <wake>, Claude through <relay>."""
+
+    @staticmethod
+    def wake(t, *said):
+        """A <wake> as a Project delivers it, one human message per item in `said`."""
+        msgs = ''.join(
+            f'\n      <message trigger="true" from="human" trust="principal" author-id="user_x" '
+            f'id="cmsg_{i}" sent-at="{t}" mention="true">{s}</message>' for i, s in enumerate(said))
+        body = (f'<wake reason="mention" current-time="{t}">\n'
+                f'  <project id="chan_01abc" type="project">\n'
+                f'    <thread ts="cmsg_root">{msgs}\n    </thread>\n  </project>\n</wake>\n')
+        return {'type': 'user', 'timestamp': t, 'origin': {'kind': 'human'},
+                'promptSource': 'sdk', 'message': {'content': body}}
+
+    @staticmethod
+    def relay(t, note):
+        """The coordinator's hand-off: no origin, but the harness says it wrote it."""
+        return {'type': 'user', 'timestamp': t, 'isMeta': True, 'promptSource': 'system',
+                'message': {'content': f'<relay from="coordinator" session="session_01x" '
+                                       f'current-time="{t}" reason="spawn">\n'
+                                       f'  The note below was written by the coordinator session, '
+                                       f'a Claude session, not by your user.\n'
+                                       f'  <note>{note}</note>\n</relay>'}}
+
+    def test_only_what_people_wrote_in_a_wake_is_typing(self):
+        self.session('api', 'a.jsonl', [
+            self.wake(ts(), '你来帮我查 &lt;id&gt;'),
+            agent(ts(minutes=2)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['你来帮我查 <id>'])
+
+    def test_a_wake_carrying_two_messages_reads_as_both(self):
+        self.session('api', 'a.jsonl', [
+            self.wake(ts(), '你现在这个是云端会话？', '停了吧'),
+            agent(ts(minutes=2)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['你现在这个是云端会话？ 停了吧'])
+
+    def test_the_coordinators_relay_is_not_typing(self):
+        # Thousands of characters a Claude wrote must not reach typing_max: the
+        # one human line is all the user did here.
+        self.session('api', 'a.jsonl', [
+            self.relay(ts(), '只读排查一笔微信支付投诉，严禁任何写操作。' * 150),
+            self.wake(ts(seconds=1), '你来帮我查'),
+            agent(ts(minutes=3)),
+            agent(ts(minutes=6)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['你来帮我查'])
+        self.assertAlmostEqual(day['user_hours'], 3 / 60, places=2)   # away credit only
+        self.assertAlmostEqual(day['agent_hours'], 6 / 60, places=2)
+
+    def test_a_harness_prompt_without_an_origin_is_not_typing(self):
+        loop = {'type': 'user', 'timestamp': ts(minutes=30), 'isMeta': True,
+                'promptSource': 'sdk', 'message': {'content': '# Autonomous loop check'}}
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'start the migration'),
+            agent(ts(minutes=2)),
+            loop,
+            agent(ts(minutes=32)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['prompts'], ['start the migration'])
+
+
 class CodexModelNameTest(Fixture):
     """Which model a turn is billed to when the rollout names it late, or never."""
 

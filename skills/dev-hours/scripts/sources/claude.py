@@ -19,6 +19,7 @@ written to an absolute path, leaves it exactly where it was while the work
 happens somewhere else entirely. That is why both are recorded.
 """
 import glob
+import html
 import json
 import os
 import re
@@ -28,8 +29,10 @@ NAME = 'claude'
 # read back as version 1. Bump this whenever parsing changes, or cached entries
 # keep serving the old result: 2 = slash commands are read as typing,
 # 3 = every event carries the directories it worked in,
-# 4 = `git -C` no longer counts as working there.
-PARSE_VERSION = 4
+# 4 = `git -C` no longer counts as working there,
+# 5 = a Claude Code Project's <wake> is read for the people's words only, and
+#     the harness's own prompts (relays, loop and scheduled wake-ups) are not typing.
+PARSE_VERSION = 5
 DEFAULT_ROOT = os.path.expanduser('~/.claude/projects')
 
 EVENT_TYPES = ('user', 'assistant', 'attachment', 'system', 'progress')
@@ -112,9 +115,28 @@ def is_human(ev):
     origin = ev.get('origin') or {}
     if origin.get('kind') == 'human':
         return True
-    if 'origin' not in ev and ev.get('promptSource'):
+    # Without an origin, a prompt the harness wrote itself still says so: a
+    # Project coordinator's <relay>, a /loop tick, a scheduled task resuming.
+    if 'origin' not in ev and ev.get('promptSource') and not ev.get('isMeta') \
+            and ev.get('promptSource') != 'system':
         return True
     return False
+
+
+# A Claude Code Project hands work to a session as a <wake>: the messages that
+# woke it, each wrapped in the project and thread it was sent in. Only what
+# people wrote there is typing -- not the envelope, and not a message from
+# anyone else in the thread.
+_WAKE_MSG = re.compile(r'<message\b([^>]*)>(.*?)</message>', re.S)
+
+
+def wake_text(c):
+    """What people wrote in a <wake>, or None when `c` is not one."""
+    if not c.lstrip().startswith('<wake'):
+        return None
+    said = [html.unescape(body) for attrs, body in _WAKE_MSG.findall(c)
+            if 'from="human"' in attrs]
+    return ' '.join(' '.join(said).split())
 
 
 def human_text(ev):
@@ -127,6 +149,9 @@ def human_text(ev):
         return None
     if '<local-command-stdout>' in c:
         return None
+    said = wake_text(c)
+    if said is not None:
+        return said or None
     # A slash command carries <command-message> and <command-name> in the same
     # message, so the name has to be read first: matching on <command-message>
     # would drop the whole thing, and a session opened with a command and left

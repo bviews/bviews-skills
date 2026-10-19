@@ -54,6 +54,14 @@ credited like any other message, with the arguments counting towards the typing
 estimate, and appears in the prompts as `[command] /issue-dev ...`. Output echoed
 back into the transcript (`<local-command-stdout>`) is not typing.
 
+A Claude Code Project hands work to a local session as a `<wake>`: the message
+that woke it, wrapped in the project and thread it was sent in. Only the text of
+the `from="human"` messages inside counts towards the typing estimate, not the
+envelope. The coordinator's `<relay>` that spawns the session is a Claude writing
+to a Claude, and is not typing at all; neither is any prompt the harness marks as
+its own (`isMeta`, or `promptSource: system`), such as a `/loop` tick or a
+scheduled task resuming.
+
 **What counts as a hand-typed message in Codex.** Depending on the CLI version a
 message shows up as a `user_message` event, or only as the `response_item` that
 went to the model — the same channel the app uses to inject `<app-context>`,
