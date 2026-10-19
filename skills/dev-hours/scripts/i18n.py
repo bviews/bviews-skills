@@ -3,8 +3,10 @@
 
 Code comments stay English; anything a user or a client reads goes through
 `t(key, lang, **kw)` so the console report, the HTML report and the Excel
-workbook can all be produced in either language.
+workbook can all be produced in either language. `week_span` lives here for the
+same reason: how a week is written is something all three have to agree on.
 """
+from datetime import datetime, timedelta
 
 STRINGS = {
     # ---- console report (dev_hours.py) ----
@@ -20,6 +22,12 @@ STRINGS = {
               '每条消息保底按 {typing}s/字 估算打字时间)',
     },
     'con.header.pricing': {'en': 'Pricing source: {src}', 'zh': '定价来源: {src}'},
+    'con.header.outside': {
+        'en': 'Excluded: {h:.1f}h ({n} message(s)) spent in repositories outside this '
+              'workspace -- that work belongs to whatever it was on (--keep-outside-work counts it)',
+        'zh': '已排除: {h:.1f}h ({n} 条消息) 花在工作区之外的仓库上, 归属于它实际在做的项目'
+              '(--keep-outside-work 可计入)',
+    },
     'con.header.archived': {
         'en': 'History preserved: {n} session file(s) already pruned by Claude Code; the parsed '
               'records kept in the cache are still counted (--prune-missing drops them)',
@@ -28,6 +36,14 @@ STRINGS = {
     'con.header.nocache': {
         'en': 'Note: --no-cache only counts sessions still on disk; pruned history is excluded',
         'zh': '注意: --no-cache 只统计磁盘现存会话, 已被清理的历史会话不计入',
+    },
+    'con.since_last': {
+        'en': 'Incremental: summaries already cover up to {day}; measuring from that day (inclusive)',
+        'zh': '增量: 摘要已写到 {day}, 从该日(含)起统计',
+    },
+    'con.since_last.none': {
+        'en': 'No summaries yet for this workspace -- first run, measuring everything on record',
+        'zh': '本工作区还没有摘要 -- 首次统计, 走全量',
     },
     'con.sec.daily': {
         'en': '=== By day x project (agent hours: sum = parallel agents added up, dedup = wall clock; '
@@ -49,14 +65,46 @@ STRINGS = {
         'zh': 'Agent{a} (去重{d}) / 用户{u} / 总时长{t}',
     },
     'con.row.cost': {'en': ' / cost ${c:8.2f}', 'zh': ' / 成本 ${c:8.2f}'},
+    'con.note.floating': {
+        'en': '({h:.1f}h of the user hours was logged by hand without a time of day and is added '
+              'on top of the union rather than merged into it -- give entries a start and an end '
+              'to let them dedup)',
+        'zh': '(其中 {h:.1f}h 是手工记录但只记了时长没记时段的人工工时, 无法参与去重, 按累加计入 '
+              '-- 记录时给出起止时间即可去重)',
+    },
+    'con.logged.floating': {'en': '(no time of day)', 'zh': '(未记时段)'},
     'con.total': {'en': 'TOTAL', 'zh': '总计'},
     'con.note.dedup': {
         'en': '(the dedup / total columns are merged across projects on the TOTAL row, so they are '
               'smaller than the sum of the rows above)',
         'zh': '(去重/总时长口径在总计行跨项目合并, 会小于各项目之和)',
     },
-    'con.slot.agent': {'en': 'agent', 'zh': 'Agent'},
-    'con.slot.user': {'en': 'user ', 'zh': '用户 '},
+    'con.slot.agent': {'en': 'agent ', 'zh': 'Agent'},
+    'con.slot.user': {'en': 'user  ', 'zh': '用户 '},
+
+    # ---- hand-logged work (sources/manual.py, log_hours.py) ----
+    'm.kind.design': {'en': 'design', 'zh': '设计'},
+    'm.kind.meeting': {'en': 'meeting', 'zh': '会议'},
+    'm.kind.research': {'en': 'research', 'zh': '调研'},
+    'm.kind.review': {'en': 'review', 'zh': '评审'},
+    'm.kind.ops': {'en': 'ops', 'zh': '运维'},
+    'm.kind.support': {'en': 'support', 'zh': '支持'},
+    'm.kind.writing': {'en': 'writing', 'zh': '文档'},
+    'm.kind.other': {'en': 'other', 'zh': '其他'},
+    'log.added': {'en': 'logged {h:.2f}h on {project} ({date}{when}): {note}',
+                  'zh': '已记录 {project} {date}{when} {h:.2f}h: {note}'},
+    'log.removed': {'en': 'removed {id}', 'zh': '已删除 {id}'},
+    'log.not_found': {'en': 'no entry with id {id}', 'zh': '没有 id 为 {id} 的记录'},
+    'log.unknown_project': {
+        'en': '{project!r} is not a project of this workspace (known: {known}); '
+              'pick one of those, or pass --force to file it under a new name',
+        'zh': '{project!r} 不是本工作区已知的项目(已知: {known}); 请从中选一个, 或加 --force 按新名字记录',
+    },
+    'log.overlap': {
+        'en': 'warning: overlaps {id} ({slot} {kind}: {note}) -- the same work logged twice?',
+        'zh': '警告: 与 {id} ({slot} {kind}: {note}) 时段重叠 -- 是不是同一件事记了两遍?',
+    },
+    'log.empty': {'en': 'no logged entries', 'zh': '没有手工记录的工时'},
     'con.usage': {
         'en': '{model}: {reqs}req  in {i} / out {o} / cache write {cw} / cache read {cr}  {cost}',
         'zh': '{model}: {reqs}req  in {i} / out {o} / 缓存写 {cw} / 缓存读 {cr}  {cost}',
@@ -101,12 +149,20 @@ STRINGS = {
         'en': 'agent dedup U user, overlap counted once',
         'zh': 'Agent 去重 ∪ 用户，重叠只算一次',
     },
+    'r.logged.floating': {'en': 'no time of day', 'zh': '未记时段'},
+    'r.footnote.floating': {
+        'en': '{h}h of the user hours was logged by hand without a time of day; it is added to the '
+              'total rather than merged, so it may overlap other hours.',
+        'zh': '其中 {h}h 人工工时是手工记录、只记了时长没记时段的，按累加计入总时长而非合并，'
+              '可能与其他工时重叠。',
+    },
     'r.card.agent_sum': {'en': 'Agent hours - sum', 'zh': 'Agent 工时 · 叠加'},
     'r.card.agent_sum.note': {'en': 'parallel agents added up', 'zh': '并行代理各自累加'},
     'r.card.agent_dedup': {'en': 'Agent hours - dedup', 'zh': 'Agent 工时 · 去重'},
     'r.card.agent_dedup.note': {'en': 'wall clock after merging', 'zh': '并行合并后的墙钟'},
     'r.card.user': {'en': 'User hours', 'zh': '用户工时'},
-    'r.card.user.note': {'en': 'reading, thinking, typing', 'zh': '阅读 · 思考 · 打字'},
+    'r.card.user.note': {'en': 'reading, thinking, typing, work logged by hand',
+                         'zh': '阅读 · 思考 · 打字 · 手工记录的工作'},
     'r.card.cost': {'en': 'Estimated API cost', 'zh': 'API 成本估算'},
     'r.card.cost.note': {'en': 'equivalent cost at list prices', 'zh': '按 API 定价的等价成本'},
     'r.h.by_project': {'en': 'By project', 'zh': '按项目'},
@@ -136,6 +192,7 @@ STRINGS = {
     'r.col.cache_read': {'en': 'Cache read', 'zh': '缓存读'},
     'r.col.slots': {'en': 'Agent blocks', 'zh': 'Agent 时段'},
     'r.col.slots_user': {'en': 'User blocks', 'zh': '用户时段'},
+    'r.col.slots_work': {'en': 'Working blocks', 'zh': '工作时段'},
     'r.col.delivered': {'en': 'Delivered', 'zh': '交付内容'},
     'r.col.refs': {'en': 'References', 'zh': '引用'},
     'r.col.rate': {'en': 'Rate', 'zh': '单价'},
@@ -154,26 +211,36 @@ STRINGS = {
         'zh': '* 总计行的去重 / 总时长口径跨项目合并（多项目同时进行只算一份），因此小于各项目之和。'
               '总时长 = Agent 去重区间与用户区间的并集（人盯着 Agent 干活的重叠部分只算一次）。',
     },
+    'r.footnote.total': {
+        'en': '* On the total row the billable column is merged across projects (work done on two '
+              'projects at once is counted once), so it is smaller than the sum of the rows.',
+        'zh': '* 总计行的总时长口径跨项目合并（多项目同时进行只算一份），因此小于各项目之和。',
+    },
     'r.footer': {
         'en': 'Method: agent hours cover every matching session or rollout timeline, including '
               'background or delegated work when it is recorded separately; '
               '"sum" adds up parallel agents (a measure of work performed), "dedup" merges parallel '
               'intervals (a measure of wall clock), gaps over {agent_gap} min count as idle. '
               'User hours come from a global cross-project message timeline (leaving for more than '
-              '{user_gap} min earns a fixed credit; every message counts at least its typing estimate). '
-              'Billable hours = the union of deduplicated agent intervals and user intervals. '
+              '{user_gap} min earns a fixed credit; every message counts at least its typing estimate), '
+              'together with work that touched no agent at all -- design sessions, meetings, calls -- '
+              'written down by hand. '
+              'Billable hours = the union of the deduplicated agent intervals and the user intervals. '
               'Cost = token usage deduplicated by requestId x the LiteLLM price table (on a subscription '
               'plan this is the equivalent API cost, not an invoice). Sources: Claude Code '
-              'transcripts under ~/.claude/projects and Codex rollouts under '
-              '~/.codex/{{sessions,archived_sessions}}, via the dev-hours skill.',
+              'transcripts under ~/.claude/projects, Codex rollouts under '
+              '~/.codex/{{sessions,archived_sessions}}, and the hand-logged entries in '
+              '~/.dev-hours/<workspace>/manual.jsonl, via the dev-hours skill.',
         'zh': '口径：Agent 工时覆盖所有匹配的会话或 rollout 时间线，包含被单独记录的后台或委派任务；'
               '「叠加」= 并行代理各自累加（度量执行工作量），'
               '「去重」= 并行区间合并（度量墙钟占用），挂起 &gt;{agent_gap}min 不计；'
-              '用户工时 = 跨项目全局消息时间线（离开 &gt;{user_gap}min 记补偿，含打字估算下限）；'
-              '总时长 = Agent 去重区间 ∪ 用户区间再去重，即这段时间实际被占用的墙钟；'
+              '用户工时 = 跨项目全局消息时间线（离开 &gt;{user_gap}min 记补偿，含打字估算下限），'
+              '外加未经过 Agent 的工作（设计、会议、通话等）手工记录的部分；'
+              '总时长 = Agent 去重区间 ∪ 用户区间，即这段时间实际被占用的墙钟；'
               '成本 = 按 requestId 去重的 token 用量 × LiteLLM 定价表（实际为订阅套餐，此为等价 API 成本参考）。'
-              '数据源：~/.claude/projects 下的 Claude Code 会话，以及 '
-              '~/.codex/{{sessions,archived_sessions}} 下的 Codex rollout，由 dev-hours skill 生成。',
+              '数据源：~/.claude/projects 下的 Claude Code 会话、'
+              '~/.codex/{{sessions,archived_sessions}} 下的 Codex rollout，以及 '
+              '~/.dev-hours/<workspace>/manual.jsonl 中的手工记录，由 dev-hours skill 生成。',
     },
 
     # ---- Excel workbook (export_xlsx.py) ----
@@ -207,3 +274,23 @@ def t(key, lang='en', **kw):
 
 def weekday_names(lang='en'):
     return STRINGS['x.weekday'].get(lang) or STRINGS['x.weekday']['en']
+
+
+def week_span(week_start, lo=None, hi=None):
+    """A week row's label, clipped to the range the report actually covers.
+
+    A report for August opens on a Saturday, halfway through a week. Labelling
+    that row "2026-07-27 ~ 08-02" claims five days the report never looked at,
+    and the hours next to it -- one day's worth -- read as a week that barely
+    happened. The label is clipped to what was measured, and a week the range
+    clips down to a single day is written as that day.
+    """
+    start = datetime.strptime(week_start, '%Y-%m-%d')
+    end = start + timedelta(days=6)
+    if lo:
+        start = max(start, datetime.strptime(lo, '%Y-%m-%d'))
+    if hi:
+        end = min(end, datetime.strptime(hi, '%Y-%m-%d'))
+    if start >= end:
+        return start.strftime('%Y-%m-%d')
+    return '%s ~ %s' % (start.strftime('%Y-%m-%d'), end.strftime('%m-%d'))

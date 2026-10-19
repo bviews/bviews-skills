@@ -62,12 +62,57 @@ AGENTS.md contents, automation `<heartbeat>`s and `role: developer` preambles.
 Those injected blocks are dropped: they are the app talking, not the human. When
 both channels record the same message it is credited once.
 
+### Work logged by hand is user hours too
+
+Work that touched no coding agent leaves no transcript: a design session in a
+web tool, a meeting, a call with the client, an afternoon with a spec. It is
+written down by hand instead — the `log-hours` skill, or `scripts/log_hours.py`
+directly — into `~/.dev-hours/<workspace>/manual.jsonl`, one JSON object per
+line, and read back by every run (`--no-manual` leaves it out).
+
+It is counted **as user hours**, not as a figure of its own: the same person
+doing the same kind of work, and a report that split it out would be asking the
+client to care how the time was recorded. Only the notes are kept apart, because
+nothing else says what that time was.
+
+An entry is one stretch of work: a date, a project, a kind (design, meeting,
+research, review, ops, support, writing, other), a one-line note, optional
+reference links, and **either** a start and an end **or** a duration in minutes.
+The difference decides how it is counted:
+
+- **With a start and an end** it is an interval like any agent or user interval
+  and merges with them. A meeting held while a subagent kept running is one
+  hour, not two; so is an hour of meeting during which a few messages were also
+  typed at an agent — user hours are the union of those intervals, not their
+  sum. This is the form to prefer.
+- **With a duration only** it has no position on the clock, so it cannot be
+  merged with anything: it is added on top and the report says how much of the
+  total was counted that way (`user_hours_unanchored`). Use it when the time of
+  day is genuinely unknown, not to save typing.
+
+The project must be one the workspace already files hours under (a repository
+in it, or the workspace root): a name of its own would become a row of its own
+on the invoice. `log_hours.py projects` lists the names; `--force` overrides.
+
+There is no column, card or legend entry for it anywhere: the hours are inside
+`user_hours`, the blocks inside `user_slots`, and a workspace that never logs
+reads exactly as before. Logged work carries no tokens and no cost.
+
+JSON fields: `user_hours_unanchored` at the top level (how much was logged
+without a time of day), and `manual_entries` per day and project — the entries
+themselves, note and all. The notes are the only record of that work: fold them
+into the day's delivery summary.
+
 ## Billable hours (the headline)
 
-The union of the deduplicated agent intervals and the user intervals: the wall
-clock this work actually occupied. Watching the agent work is counted once, so
+The union of the deduplicated agent intervals and the user intervals (logged
+work among them): the wall clock this work actually occupied. Watching the agent
+work is counted once, so
 
     max(agent dedup, user) ≤ billable ≤ agent dedup + user
+
+(plus any duration-only logged entries, which cannot join the union and are
+added on top).
 
 Again merged across projects on the total row. **This is the number to invoice.**
 The agent "sum" measures throughput, not time on the clock — quoting it as hours
@@ -112,6 +157,57 @@ kind of estimate; never present it as an amount OpenAI charged.
 The per-model table doubles as the per-source table: `claude-*` is Claude Code,
 `gpt-*` is Codex.
 
+## Which project an hour belongs to
+
+A session directory is not a project. Work is filed under the repository the
+session was actually in at that moment: every event carries the directory it
+happened in, and the edits and shell commands it ran name their own, so one
+session opened in a workspace of several repositories contributes to each of
+them — hours, tokens and prompts alike. A directory counts as a repository when
+it carries a `.git` (`projects.markers` in the config).
+
+Where the session was started does not enter into it: one opened in `api` that
+spends the afternoon in `web` spent it on `web`, and a Codex rollout retargeted
+mid-session follows the same way. Worktrees are the repository they belong to,
+including the ones already pruned, which are recognised by name
+(`api.worktrees/x`, `api-wt-x`, `api/.claude/worktrees/x` are all `api`).
+
+What keeps this from inventing anything is what counts as evidence, in order:
+
+1. **what the event named** — the file an edit wrote, the directory a command
+   `cd`-ed into. A deliberate act.
+2. **the shell's own directory**, recorded on every event, as the fallback.
+
+A file merely read somewhere else leaves no trace, and neither does `git -C`:
+looking is not working. The bias is therefore towards under-attribution. A
+repository worked on entirely through one-shot `cd other && …` commands run from
+another repository's worktree — where the shell never moves — earns only the
+moments those commands name, and reads lower than the effort felt. Work pointing
+at no repository at all stays under the workspace root, reported as
+`<workspace> root`.
+
+`--no-subprojects` switches the whole thing off. The totals do not change either
+way — only how they are split.
+
+### Work that belongs to another workspace
+
+The same reading answers the opposite question. A session opened here can spend
+an hour in a repository somewhere else — your own tooling, another client, a
+library you maintain — and that hour is not this workspace's. It is dropped
+rather than banked under the workspace root, and the console reports the total
+it removed so the number is never silently smaller:
+
+    Excluded: 7.3h (44 message(s)) spent in repositories outside this workspace …
+
+`outside_hours` and `outside_messages` carry the same figures in the `--json`
+payload. Only a repository counts as "somewhere else"; a scratch file, `/tmp` or
+the agent's own state directory is where work *about* this workspace spills, so
+it never moves an hour anywhere. The message that drove the excluded work stays
+on the user timeline even though nothing is credited for it, so the next
+message is still measured from it rather than being treated as a fresh start.
+
+`--keep-outside-work` counts it, which is what every version before this did.
+
 ## Explaining this to a client
 
 - *"Why is 'agent hours' larger than the total?"* Because several agents ran at
@@ -120,8 +216,22 @@ The per-model table doubles as the per-source table: `claude-*` is Claude Code,
 - *"Why are there user hours at all if the agent wrote the code?"* Reading output,
   deciding what to do next, reviewing and correcting are the work. The tool
   measures them from the message timeline instead of guessing.
+- *"Why does this block show almost no user hours?"* Because one line started it.
+  A slash command fired off in a sentence and left to run buys an hour of agent
+  time for a few seconds of typing; the user column is credited that typing and
+  no more. It is real, not a rounding artefact — values under 0.05h print with
+  two decimals so they never read as zero.
 - *"Can I see when this happened?"* Yes — the daily sheet lists the working blocks
-  for every day and project.
+  for every day and project: the agent's and yours merged, so each block is a
+  stretch of the day this work occupied.
+- *"Where do the meeting hours come from? There is no transcript of a meeting."*
+  From the log: they were written down by hand, with a time of day, and counted
+  as user hours like everything else the person did. The note next to them says
+  what the meeting was.
+- *"Why is my work split into these repositories? I only opened one session."*
+  Because the session worked in several. The repository is read off the directory
+  each event happened in, not off where the session was launched, so a workspace
+  holding `api` and `web` bills as `api` and `web`.
 
 ## Tuning
 

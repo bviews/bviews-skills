@@ -11,6 +11,13 @@
   "currency_symbol": null,
   "rate": 85,
 
+  "_comment_projects": "Read the repositories a session actually worked in out of its transcript, instead of filing everything under the directory the session was started in. markers = what makes a directory a repository.",
+  "projects": {
+    "detect_subprojects": true,
+    "markers": [".git"],
+    "drop_outside_work": true
+  },
+
   "issue_repos": {
     "default_owner": "your-github-org",
     "map": {

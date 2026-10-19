@@ -32,6 +32,21 @@ DEFAULTS = {
     'client': '',
     # Overrides the auto-generated report title ('{scope}' is substituted).
     'report_title': '',
+    # A session directory is not a project: a workspace that merely holds
+    # several repositories is often worked on from its root. When this is on,
+    # the repositories a session actually worked in are read out of the
+    # transcript and the hours are filed under them; a directory that belongs
+    # to no repository stays under the workspace root. 'markers' is what makes
+    # a directory a repository.
+    'projects': {
+        'detect_subprojects': True,
+        'markers': ['.git'],
+        # A session of this workspace that works in a repository outside it is
+        # working on something else; that time is dropped rather than banked
+        # under the workspace root. Only repositories count as "outside" --
+        # scratch files and temp directories say nothing about whose work it is.
+        'drop_outside_work': True,
+    },
     # Which GitHub repo an issue/PR number in a transcript belongs to. Used by
     # the skill when it turns "#123" into a human-readable delivery note.
     'issue_repos': {

@@ -18,23 +18,23 @@ from decimal import ROUND_HALF_UP, Decimal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import resolve_lang  # noqa: E402
-from i18n import t, weekday_names  # noqa: E402
+from i18n import t, week_span, weekday_names  # noqa: E402
 
 CSS = """
 :root {
   --bg:#F4F7F6; --surface:#FFFFFF; --ink:#17322C; --muted:#5C736D; --line:#DCE6E3;
   --teal:#0F7A68; --teal-soft:#D7EAE5; --amber:#B97E1E; --amber-soft:#F2E4C8;
-  --warn:#B3462E;
+  --plum:#6B4E9B; --warn:#B3462E;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg:#0F1C19; --surface:#152220; --ink:#D9E6E2; --muted:#8AA39C; --line:#24352F;
   --teal:#3CB8A0; --teal-soft:#1C3A34; --amber:#DFA544; --amber-soft:#3A2F1A;
-  --warn:#E07B5F;
+  --plum:#A98BD6; --warn:#E07B5F;
 } }
 :root[data-theme="dark"] {
   --bg:#0F1C19; --surface:#152220; --ink:#D9E6E2; --muted:#8AA39C; --line:#24352F;
   --teal:#3CB8A0; --teal-soft:#1C3A34; --amber:#DFA544; --amber-soft:#3A2F1A;
-  --warn:#E07B5F;
+  --plum:#A98BD6; --warn:#E07B5F;
 }
 * { box-sizing:border-box }
 body { background:var(--bg); color:var(--ink); margin:0;
@@ -89,6 +89,10 @@ td.viz { width:30% }
 .tl-seg.agent { background:var(--teal) }
 .tl-seg.user { background:var(--amber) }
 .dp-summary { font-size:13px; line-height:1.7; margin-top:6px; max-width:72em }
+.dp-logged { font-size:12px; color:var(--muted); margin-top:5px; max-width:72em }
+.dp-logged .kind { display:inline-block; font-size:11px; color:var(--plum); border:1px solid var(--line);
+  border-radius:10px; padding:0 7px; margin-right:6px; vertical-align:1px }
+.dp-logged .when { font-family:ui-monospace,Menlo,monospace; margin-right:6px }
 .dp-summary .refs { margin-left:6px }
 .ref { display:inline-block; font-size:11px; font-family:ui-monospace,Menlo,monospace;
   color:var(--teal); border:1px solid var(--line); border-radius:10px; padding:0 8px;
@@ -101,8 +105,17 @@ footer { color:var(--muted); font-size:12px; margin-top:40px; border-top:1px sol
 
 
 def f1(x):
-    """One decimal, rounded half up, so the HTML and the spreadsheet agree."""
-    return str(Decimal(str(x)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP))
+    """One decimal, rounded half up, so the HTML and the spreadsheet agree.
+
+    Except when that would print a real number as nothing: a few minutes of
+    hand-typing is 0.01h, and "0.0h" next to an hour of agent time reads as a
+    bug rather than as what it is -- a task fired off in one line and left to
+    run. Anything under half a tick keeps two decimals.
+    """
+    d = Decimal(str(x))
+    if d != 0 and abs(d) < Decimal('0.05'):
+        return str(d.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+    return str(d.quantize(Decimal('0.1'), rounding=ROUND_HALF_UP))
 
 
 def _week_of(day):
@@ -144,6 +157,11 @@ def render(data, summaries, lang=None):
     scope = data.get('scope', '')
     title = (cfg.get('report_title') or '').replace('{scope}', scope) or t('r.title', lang, scope=scope)
     days = data['days']
+    # The range the report covers, which is what the week rows are clipped to:
+    # what was asked for when a range was given, what was found otherwise.
+    first, last = (min(days), max(days)) if days else ('', '')
+    lo = data.get('since') or first
+    hi = data.get('until') or last
     wdays = weekday_names(lang)
     summaries = summaries or {}
 
@@ -192,10 +210,28 @@ def render(data, summaries, lang=None):
     TU = sum(v['u'] for v in proj.values())
     TT = data.get('total_hours', sum(day_total.values()))
     TC = sum(v['c'] for v in proj.values())
+    # The part of the user hours that was logged without a time of day, which
+    # is the one thing about hand-logged work the report still has to say.
+    floating = data.get('user_hours_unanchored', 0) or 0
 
     def bar(a, u, scale):
         return (f'<div class="bar"><span class="seg agent" style="width:{f1(a/scale*100)}%"></span>'
                 f'<span class="seg user" style="width:{f1(u/scale*100)}%"></span></div>')
+
+    def load_of(v):
+        """What a distribution bar is scaled by: everything that adds up."""
+        return v['a'] + v['u']
+
+    def hour_cells(v):
+        """The hour columns of a table row."""
+        return (f'<td class="n">{f1(v["a"])}</td><td class="n">{f1(v["d"])}</td>'
+                f'<td class="n">{f1(v["u"])}</td>'
+                f'<td class="n strong">{f1(v["t"])}</td>')
+
+    hour_heads = (f'<th style="text-align:right">{t("r.col.agent_sum", lang)}</th>'
+                  f'<th style="text-align:right">{t("r.col.agent_dedup", lang)}</th>'
+                  f'<th style="text-align:right">{t("r.col.user", lang)}</th>'
+                  f'<th style="text-align:right">{t("r.col.total", lang)}</th>')
 
     # The hour marks are drawn twice: as labels in the axis row, and as gridlines
     # behind every set of bars, so a bar's position can be read off the axis even
@@ -216,18 +252,18 @@ def render(data, summaries, lang=None):
             rows += f'<div class="tl-row">{segs}</div>'
         return f'<div class="tl"><div class="gl-layer">{gridlines}</div>{rows}</div>'
 
-    pmax = max((v['a'] + v['u'] for v in proj.values()), default=1) or 1
+    pmax = max((load_of(v) for v in proj.values()), default=1) or 1
     proj_rows = ''
-    for p in sorted(proj, key=lambda p: -(proj[p]['a'] + proj[p]['u'])):
+    for p in sorted(proj, key=lambda p: -load_of(proj[p])):
         v = proj[p]
         proj_rows += (f'<tr><th scope="row">{html.escape(pname(p))}</th>'
                       f'<td class="viz">{bar(v["a"], v["u"], pmax)}</td>'
-                      f'<td class="n">{f1(v["a"])}</td><td class="n">{f1(v["d"])}</td>'
-                      f'<td class="n">{f1(v["u"])}</td><td class="n strong">{f1(v["t"])}</td>'
+                      f'{hour_cells(v)}'
                       f'<td class="n">{sym}{v["c"]:,.0f}</td></tr>')
     proj_rows += (f'<tr class="total"><th scope="row">{t("r.total", lang)}</th><td class="viz"></td>'
                   f'<td class="n">{f1(TA)}</td><td class="n">{f1(TD)}<sup>*</sup></td>'
-                  f'<td class="n">{f1(TU)}</td><td class="n strong">{f1(TT)}<sup>*</sup></td>'
+                  f'<td class="n">{f1(TU)}</td>'
+                  f'<td class="n strong">{f1(TT)}<sup>*</sup></td>'
                   f'<td class="n">{sym}{TC:,.0f}</td></tr>')
 
     model_rows = ''
@@ -242,15 +278,13 @@ def render(data, summaries, lang=None):
                        f'<td class="n">{_fmt_tok(v["cache_write_5m"]+v["cache_write_1h"])}</td>'
                        f'<td class="n">{_fmt_tok(v["cache_read"])}</td><td class="n strong">{cost}</td></tr>')
 
-    wmax = max((v['a'] + v['u'] for v in weekly.values()), default=1) or 1
+    wmax = max((load_of(v) for v in weekly.values()), default=1) or 1
     week_rows = ''
     for w in sorted(weekly):
         v = weekly[w]
-        end = (datetime.strptime(w, '%Y-%m-%d') + timedelta(days=6)).strftime('%m-%d')
-        week_rows += (f'<tr><th scope="row">{w} ~ {end}</th>'
+        week_rows += (f'<tr><th scope="row">{week_span(w, lo, hi)}</th>'
                       f'<td class="viz">{bar(v["a"], v["u"], wmax)}</td>'
-                      f'<td class="n">{f1(v["a"])}</td><td class="n">{f1(v["d"])}</td>'
-                      f'<td class="n">{f1(v["u"])}</td><td class="n strong">{f1(v["t"])}</td>'
+                      f'{hour_cells(v)}'
                       f'<td class="n">{sym}{v["c"]:,.0f}</td></tr>')
 
     # The first and last labels are pinned to the edges instead of being centred
@@ -292,6 +326,20 @@ def render(data, summaries, lang=None):
                     for label, u in sm.get('refs', []))
                 summary_html = (f'<div class="dp-summary">{html.escape(sm["s"])}'
                                 + (f'<span class="refs">{refs}</span>' if refs else '') + '</div>')
+            # The hand-logged part of the day, one line each. The hours are
+            # already inside the user hours above; what is printed here is what
+            # that time was, because no transcript records it.
+            logged = ''
+            for e in v.get('manual_entries', []):
+                when = e['slot'] or t('r.logged.floating', lang)
+                erefs = ''.join(
+                    f'<a class="ref" href="{html.escape(u)}" target="_blank" rel="noopener">{html.escape(label)}</a>'
+                    for label, u in e.get('refs', []))
+                logged += (f'<div><span class="kind">{t("m.kind." + e["kind"], lang)}</span>'
+                           f'<span class="when">{html.escape(when)} · {f1(e["hours"])}h</span>'
+                           f'{html.escape(e["note"])}'
+                           + (f'<span class="refs">{erefs}</span>' if erefs else '') + '</div>')
+            logged_html = f'<div class="dp-logged">{logged}</div>' if logged else ''
             # On a single-project day the project numbers would repeat the day
             # header word for word, so only the name is shown.
             nums = '' if len(projs) == 1 else (
@@ -306,7 +354,7 @@ def render(data, summaries, lang=None):
             axis = f'<div class="axis">{ticks}</div>' if not body else ''
             body += (f'<div class="day-proj"><div class="dp-head">'
                      f'<span class="dp-name">{html.escape(pname(p))}</span>{nums}</div>'
-                     f'{axis}{slots_html(v)}{summary_html}'
+                     f'{axis}{slots_html(v)}{summary_html}{logged_html}'
                      + (f'<div class="dp-models">{models}</div>' if models else '') + '</div>')
         day_cards += (f'<section class="day"><header><h3>{day} <span class="wd">{wd(day)}</span></h3>'
                       f'<span class="day-sum">{t("r.legend.agent", lang)} {f1(da)}h'
@@ -316,12 +364,16 @@ def render(data, summaries, lang=None):
                       f'{body}</section>')
 
     now = os.environ.get('DEV_HOURS_NOW') or datetime.now().strftime('%Y-%m-%d %H:%M')
-    first, last = (min(days), max(days)) if days else ('', '')
     th = cfg.get('thresholds', {})
-    meta_bits = [f'{first} ~ {last}', t('r.generated', lang, now=now),
+    meta_bits = [f'{lo} ~ {hi}', t('r.generated', lang, now=now),
                  t('r.pricing_source', lang, src=html.escape(data.get('pricing_source', '')))]
     if cfg.get('client'):
         meta_bits.insert(0, f"{t('r.client', lang)}: {html.escape(cfg['client'])}")
+
+    total_note = t('r.card.total.note', lang)
+    footnote = t('r.footnote.dedup', lang)
+    if floating:
+        footnote += ' ' + t('r.footnote.floating', lang, h=f1(floating))
 
     return f"""<meta charset="utf-8">
 <title>{html.escape(title)}</title>
@@ -336,7 +388,7 @@ def render(data, summaries, lang=None):
 </header>
 <div class="cards">
   <div class="card hero"><div class="k">{t('r.card.total', lang)}</div><div class="v">{f1(TT)}<small> h</small></div>
-    <div class="note">{t('r.card.total.note', lang)}</div></div>
+    <div class="note">{total_note}</div></div>
   <div class="card"><div class="k">{t('r.card.agent_sum', lang)}</div><div class="v">{f1(TA)}<small> h</small></div>
     <div class="note">{t('r.card.agent_sum.note', lang)}</div></div>
   <div class="card"><div class="k">{t('r.card.agent_dedup', lang)}</div><div class="v">{f1(TD)}<small> h</small></div>
@@ -349,13 +401,10 @@ def render(data, summaries, lang=None):
 <h2>{t('r.h.by_project', lang)}</h2>
 <div class="tablebox"><table>
 <thead><tr><th>{t('r.col.project', lang)}</th><th>{t('r.col.dist', lang)}</th>
-<th style="text-align:right">{t('r.col.agent_sum', lang)}</th>
-<th style="text-align:right">{t('r.col.agent_dedup', lang)}</th>
-<th style="text-align:right">{t('r.col.user', lang)}</th>
-<th style="text-align:right">{t('r.col.total', lang)}</th>
+{hour_heads}
 <th style="text-align:right">{t('r.col.cost', lang)}</th></tr></thead>
 <tbody>{proj_rows}</tbody></table></div>
-<p class="footnote">{t('r.footnote.dedup', lang)}</p>
+<p class="footnote">{footnote}</p>
 <h2>{t('r.h.by_model', lang)}</h2>
 <div class="tablebox"><table>
 <thead><tr><th>{t('r.col.agent', lang)}</th><th>{t('r.col.model', lang)}</th>
@@ -369,10 +418,7 @@ def render(data, summaries, lang=None):
 <h2>{t('r.h.by_week', lang)}</h2>
 <div class="tablebox"><table>
 <thead><tr><th>{t('r.col.week', lang)}</th><th>{t('r.col.dist', lang)}</th>
-<th style="text-align:right">{t('r.col.agent_sum', lang)}</th>
-<th style="text-align:right">{t('r.col.agent_dedup', lang)}</th>
-<th style="text-align:right">{t('r.col.user', lang)}</th>
-<th style="text-align:right">{t('r.col.total', lang)}</th>
+{hour_heads}
 <th style="text-align:right">{t('r.col.cost', lang)}</th></tr></thead>
 <tbody>{week_rows}</tbody></table></div>
 <h2>{t('r.h.daily', lang, a=tmin, b=tmax)}</h2>

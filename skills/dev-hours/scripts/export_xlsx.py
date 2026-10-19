@@ -3,10 +3,21 @@
 
 Three sheets:
   Summary  - the headline numbers, then per project, per week and per model.
-  Daily    - one row per day and project: hours, cost, working blocks and what
-             was delivered that day (from summaries.json, if present).
+  Daily    - one row per day: the projects it touched, the hours, the cost, the
+             blocks of the day that were occupied, and what each project
+             delivered (from summaries.json, if present). One line per day
+             rather than per project, because that is how a timesheet is read --
+             and because the day's hours are its projects merged, not added:
+             two projects worked in the same hour cost one hour.
   Invoice  - hours x an hourly rate you can edit in place; the amounts are live
              formulas, so the client can see how the total is built.
+
+What a client is buying is the time and what it cost, so that is all the
+workbook shows: billable hours, cost, and one column of working blocks with the
+agent's and the user's merged into it. How those hours split between the agent
+and the person driving it is an internal question -- `detail=True`
+(`--xlsx-detail`) adds those columns back, along with the token counts behind
+the cost.
 
 Usage:
     python3 dev_hours.py --since 2026-08-01 --xlsx hours.xlsx
@@ -22,7 +33,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import resolve_lang  # noqa: E402
-from i18n import t, weekday_names  # noqa: E402
+from i18n import t, week_span, weekday_names  # noqa: E402
 
 try:
     from openpyxl import Workbook
@@ -42,7 +53,9 @@ H2 = Font(bold=True, size=11, color=ACCENT)
 HEAD = Font(bold=True, size=10, color=INK)
 BOLD = Font(bold=True)
 MUTED = Font(size=9, color='6B807A')
-HOURS_FMT = '0.0'
+# One decimal, but a value under half a tick keeps its second one: a few
+# minutes of hand-typing is 0.01h and must not print as 0.0.
+HOURS_FMT = '0.0#'
 
 
 def _week_of(day):
@@ -143,7 +156,8 @@ def _aggregate(data):
     return proj, weekly, model
 
 
-def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_symbol=None):
+def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_symbol=None,
+                   detail=False):
     cfg = data.get('config', {})
     lang = resolve_lang(lang or cfg.get('lang'))
     rate = cfg.get('rate', 0) if rate is None else rate
@@ -154,7 +168,9 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
     title = (cfg.get('report_title') or '').replace('{scope}', scope) or t('r.title', lang, scope=scope)
     days = data['days']
     first, last = (min(days), max(days)) if days else ('', '')
-    period = f"{data.get('since') or first} ~ {data.get('until') or last}"
+    lo = data.get('since') or first
+    hi = data.get('until') or last
+    period = f'{lo} ~ {hi}'
     proj, weekly, model = _aggregate(data)
     wd = weekday_names(lang)
 
@@ -163,6 +179,9 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
     TU = sum(v['u'] for v in proj.values())
     TT = data.get('total_hours', sum(data.get('day_total_hours', {}).values()))
     TC = sum(v['c'] for v in proj.values())
+    # The part of the user hours that was logged without a time of day, which
+    # is the one thing about hand-logged work the workbook still has to say.
+    floating = data.get('user_hours_unanchored', 0) or 0
 
     wb = Workbook()
 
@@ -188,13 +207,15 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
         r += 1
     r += 1
 
-    headline = [
-        (t('r.card.total', lang), TT, HOURS_FMT, t('r.card.total.note', lang)),
+    breakdown = [
         (t('r.card.agent_sum', lang), TA, HOURS_FMT, t('r.card.agent_sum.note', lang)),
         (t('r.card.agent_dedup', lang), TD, HOURS_FMT, t('r.card.agent_dedup.note', lang)),
         (t('r.card.user', lang), TU, HOURS_FMT, t('r.card.user.note', lang)),
-        (t('r.card.cost', lang), TC, money0, t('r.card.cost.note', lang)),
     ]
+    total_note = t('r.card.total.note', lang)
+    headline = [(t('r.card.total', lang), TT, HOURS_FMT, total_note)]
+    headline += breakdown if detail else []
+    headline.append((t('r.card.cost', lang), TC, money0, t('r.card.cost.note', lang)))
     for label, val, fmt, note in headline:
         ws.cell(row=r, column=1, value=label).font = HEAD
         c = ws.cell(row=r, column=2, value=round(val, 2))
@@ -205,50 +226,54 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
         r += 1
     r += 1
 
+    # Hours and cost are what the client reads; the agent / user split is only
+    # there when it was asked for.
+    hour_keys = (['a', 'd', 'u'] if detail else []) + ['t']
+    hour_heads = ([t('r.col.agent_sum', lang), t('r.col.agent_dedup', lang), t('r.col.user', lang)]
+                  if detail else []) + [t('r.col.total', lang)]
+    fmts = [None] + [HOURS_FMT] * len(hour_keys) + [money0]
+
+    def totals_row(v):
+        return [round(v[k], 2) for k in hour_keys] + [round(v['c'], 2)]
+
     ws.cell(row=r, column=1, value=t('r.h.by_project', lang)).font = H2
     r += 1
-    r = _table(ws, r, [t('r.col.project', lang), t('r.col.agent_sum', lang),
-                       t('r.col.agent_dedup', lang), t('r.col.user', lang),
-                       t('r.col.total', lang), t('r.col.cost', lang)])
-    fmts = [None, HOURS_FMT, HOURS_FMT, HOURS_FMT, HOURS_FMT, money0]
+    r = _table(ws, r, [t('r.col.project', lang)] + hour_heads + [t('r.col.cost', lang)])
     for p in sorted(proj, key=lambda p: -proj[p]['t']):
-        v = proj[p]
-        r = _row(ws, r, [_pname(p, scope, lang), round(v['a'], 2), round(v['d'], 2),
-                         round(v['u'], 2), round(v['t'], 2), round(v['c'], 2)], fmts)
-    r = _row(ws, r, [t('r.total', lang), round(TA, 2), round(TD, 2), round(TU, 2),
-                     round(TT, 2), round(TC, 2)], fmts, bold=True, fill=TOTAL_FILL)
-    ws.cell(row=r, column=1, value=t('r.footnote.dedup', lang).replace('* ', '')).font = MUTED
+        r = _row(ws, r, [_pname(p, scope, lang)] + totals_row(proj[p]), fmts)
+    grand = {'a': TA, 'd': TD, 'u': TU, 't': TT, 'c': TC}
+    r = _row(ws, r, [t('r.total', lang)] + totals_row(grand), fmts, bold=True, fill=TOTAL_FILL)
+    footnote = t('r.footnote.dedup' if detail else 'r.footnote.total', lang).replace('* ', '')
+    if floating:
+        footnote += ' ' + t('r.footnote.floating', lang, h=round(floating, 2))
+    ws.cell(row=r, column=1, value=footnote).font = MUTED
     r += 2
 
     ws.cell(row=r, column=1, value=t('r.h.by_week', lang)).font = H2
     r += 1
-    r = _table(ws, r, [t('r.col.week', lang), t('r.col.agent_sum', lang),
-                       t('r.col.agent_dedup', lang), t('r.col.user', lang),
-                       t('r.col.total', lang), t('r.col.cost', lang)])
+    r = _table(ws, r, [t('r.col.week', lang)] + hour_heads + [t('r.col.cost', lang)])
     for wk in sorted(weekly):
-        v = weekly[wk]
-        end = (datetime.strptime(wk, '%Y-%m-%d') + timedelta(days=6)).strftime('%m-%d')
-        r = _row(ws, r, [f'{wk} ~ {end}', round(v['a'], 2), round(v['d'], 2),
-                         round(v['u'], 2), round(v['t'], 2), round(v['c'], 2)], fmts)
+        r = _row(ws, r, [week_span(wk, lo, hi)] + totals_row(weekly[wk]), fmts)
     r += 1
 
     ws.cell(row=r, column=1, value=t('r.h.by_model', lang)).font = H2
     r += 1
-    r = _table(ws, r, [t('r.col.agent', lang), t('r.col.model', lang),
-                       t('r.col.requests', lang), t('r.col.input', lang),
-                       t('r.col.output', lang), t('r.col.cache_write', lang),
-                       t('r.col.cache_read', lang), t('r.col.cost', lang)])
+    tok_heads = ([t('r.col.input', lang), t('r.col.output', lang),
+                  t('r.col.cache_write', lang), t('r.col.cache_read', lang)] if detail else [])
+    model_heads = ([t('r.col.agent', lang), t('r.col.model', lang), t('r.col.requests', lang)]
+                   + tok_heads + [t('r.col.cost', lang)])
+    r = _table(ws, r, model_heads)
     ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left', vertical='center')
     source_order = {'claude': 0, 'codex': 1, 'other': 2}
     for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
         v = model[m]
         cost = t('r.noprice', lang) if v.get('no_price') else round(v['cost'], 2)
-        r = _row(ws, r, [_agent_name(m, lang), m, int(v['requests']),
-                         _fmt_tok(v['input']), _fmt_tok(v['output']),
-                         _fmt_tok(v['cache_write_5m'] + v['cache_write_1h']),
-                         _fmt_tok(v['cache_read']), cost],
-                 [None, None, '#,##0', None, None, None, None,
-                  money0 if not v.get('no_price') else None])
+        toks = ([_fmt_tok(v['input']), _fmt_tok(v['output']),
+                 _fmt_tok(v['cache_write_5m'] + v['cache_write_1h']),
+                 _fmt_tok(v['cache_read'])] if detail else [])
+        r = _row(ws, r, [_agent_name(m, lang), m, int(v['requests'])] + toks + [cost],
+                 [None, None, '#,##0'] + [None] * len(toks)
+                 + [money0 if not v.get('no_price') else None])
         ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left')
     r += 1
     note = ws.cell(row=r, column=1, value=t('r.footer', lang,
@@ -257,45 +282,78 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
                    .replace('&gt;', '>'))
     note.font = MUTED
     note.alignment = Alignment(wrap_text=True, vertical='top')
-    ws.merge_cells(start_row=r, start_column=1, end_row=r + 4, end_column=8)
+    ws.merge_cells(start_row=r, start_column=1, end_row=r + 4, end_column=len(model_heads))
 
     # ---------- Daily ----------
     ws = wb.create_sheet(t('x.sheet.daily', lang))
     ws.sheet_view.showGridLines = False
     _print_setup(ws)
     ws.print_title_rows = '1:1'
-    headers = [t('r.col.date', lang), t('r.col.weekday', lang), t('r.col.project', lang),
-               t('r.col.agent_sum', lang), t('r.col.agent_dedup', lang), t('r.col.user', lang),
-               t('r.col.total', lang), t('r.col.cost', lang), t('r.col.slots', lang),
-               t('r.col.slots_user', lang), t('r.col.delivered', lang), t('r.col.refs', lang)]
-    NUMERIC_COLS = {4, 5, 6, 7, 8}   # hours and cost; everything else reads as text
-    r = _table(ws, 1, headers, widths=[12, 8, 24, 12, 13, 10, 12, 13, 28, 28, 60, 16])
+    # Date / weekday / projects, then the hour columns, then cost, then the
+    # working blocks, the delivery notes and their links.
+    lead = [t('r.col.date', lang), t('r.col.weekday', lang), t('r.col.project', lang)]
+    tail = [t('r.col.slots_work', lang), t('r.col.delivered', lang), t('r.col.refs', lang)]
+    headers = lead + hour_heads + [t('r.col.cost', lang)] + tail
+    n_hours = len(hour_heads)
+    # hours and cost; everything else reads as text
+    NUMERIC_COLS = set(range(len(lead) + 1, len(lead) + n_hours + 2))
+    WRAP_FROM = 3                                 # the project list on, all wrap
+    widths = ([12, 8, 22] + [12, 13, 10, 10][:max(n_hours - 1, 0)] + [12, 13]
+              + [34, 66, 18])
+    r = _table(ws, 1, headers, widths=widths)
     for col in range(1, len(headers) + 1):
         if col not in NUMERIC_COLS:
             ws.cell(row=1, column=col).alignment = Alignment(horizontal='left', vertical='center')
-    dfmts = [None, None, None, HOURS_FMT, HOURS_FMT, HOURS_FMT, HOURS_FMT, money,
-             None, None, None, None]
+    dfmts = ([None] * len(lead) + [HOURS_FMT] * n_hours + [money] + [None] * len(tail))
+    day_dedup = data.get('day_agent_dedup_hours', {})
+    day_total = data.get('day_total_hours', {})
+    day_slots = data.get('day_work_slots', {})
     for day in sorted(days):
         weekday = wd[datetime.strptime(day, '%Y-%m-%d').weekday()]
-        for p in sorted(days[day], key=lambda p: -days[day][p].get('total_hours', 0)):
-            v = days[day][p]
+        # busiest project first, so the day reads as what it was mostly about
+        ordered = sorted(days[day].items(), key=lambda kv: -kv[1].get('total_hours', 0))
+        names = [_pname(p, scope, lang) for p, _ in ordered]
+        notes, refs = [], []
+        for p, v in ordered:
             sm = (summaries or {}).get(day, {}).get(p) or {}
-            refs = sm.get('refs', [])
-            r = _row(ws, r, [day, weekday, _pname(p, scope, lang),
-                             v['agent_hours'], v.get('agent_hours_dedup', v['agent_hours']),
-                             v['user_hours'], v.get('total_hours', 0), v['cost_usd'],
-                             ' '.join(v.get('agent_slots', [])), ' '.join(v.get('user_slots', [])),
-                             sm.get('s', ''), ' '.join(label for label, _ in refs)], dfmts)
-            # keep every cell in the row aligned to the top: the wrapped columns
-            # are several lines tall and the numbers would otherwise float down
-            for col in range(1, len(headers) + 1):
-                cell = ws.cell(row=r - 1, column=col)
-                cell.alignment = Alignment(wrap_text=col >= 9, vertical='top',
-                                           horizontal='right' if col in NUMERIC_COLS else 'left')
-            if refs:
-                link = ws.cell(row=r - 1, column=12)
-                link.hyperlink = refs[0][1]   # the label carries the link
-                link.font = Font(color=ACCENT, underline='single')
+            text = sm.get('s')
+            if not text and v.get('manual_entries'):
+                # No delivery note written for this project today, but work was
+                # logged by hand: those notes are what the client gets to read,
+                # rather than a blank cell next to real hours. A written summary
+                # is expected to have folded them in, so it wins when present.
+                text = '；'.join(f'{t("m.kind." + e["kind"], lang)}: {e["note"]}'
+                                 for e in v['manual_entries'])
+                refs.extend(r for e in v['manual_entries'] for r in e.get('refs', []))
+            if text:
+                # name each note when the day has more than one project, or the
+                # bullets run together with nothing to say which is which
+                notes.append(f'{_pname(p, scope, lang)}: {text}' if len(ordered) > 1 else text)
+            refs.extend(sm.get('refs') or [])
+        # The day's own figures, not the sum of its projects: the dedup and
+        # billable columns merge across projects, so adding the rows would
+        # charge an hour worked on two projects twice.
+        total = day_total.get(day, sum(v.get('total_hours', 0) for _, v in ordered))
+        hours = ([round(sum(v['agent_hours'] for _, v in ordered), 2),
+                  day_dedup.get(day, 0),
+                  round(sum(v['user_hours'] for _, v in ordered), 2)]
+                 if detail else []) + [total]
+        blocks = day_slots.get(day)
+        if blocks is None:   # a payload from before the day-level blocks existed
+            blocks = sorted({b for _, v in ordered for b in v.get('work_slots', [])})
+        r = _row(ws, r, [day, weekday, '、'.join(names)] + hours
+                 + [round(sum(v['cost_usd'] for _, v in ordered), 2), ' '.join(blocks),
+                    '\n'.join(notes), ' '.join(label for label, _ in refs)], dfmts)
+        # keep every cell in the row aligned to the top: the wrapped columns
+        # are several lines tall and the numbers would otherwise float down
+        for col in range(1, len(headers) + 1):
+            cell = ws.cell(row=r - 1, column=col)
+            cell.alignment = Alignment(wrap_text=col >= WRAP_FROM, vertical='top',
+                                       horizontal='right' if col in NUMERIC_COLS else 'left')
+        if refs:
+            link = ws.cell(row=r - 1, column=len(headers))
+            link.hyperlink = refs[0][1]   # the label carries the link
+            link.font = Font(color=ACCENT, underline='single')
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{r - 1}'
 

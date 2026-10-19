@@ -7,8 +7,9 @@ description: Measure Claude Code and Codex development time from local session h
 
 Counts real working time from the session history of the coding agents on this
 machine — Claude Code (`~/.claude/projects/`) and Codex (`~/.codex/sessions/`) —
-and writes up what was delivered each day. Both are read by default and merged
-per project, so a workspace worked on with both agents produces one set of
+plus the work logged by hand that no agent saw (`log-hours`), and writes up what
+was delivered each day. All of it is read by default and merged per project, so
+a workspace worked on with both agents and a few meetings produces one set of
 numbers.
 
 `{skill}` below is the directory this SKILL.md lives in.
@@ -17,10 +18,19 @@ numbers.
 
 `$ARGUMENTS` is optional:
 
-- empty → everything on record
+- empty → **incremental**: `--since last`, i.e. from the last day that already
+  has a delivery summary (inclusive, because that day may have gained sessions
+  since it was written) up to today. The script prints which day it picked. A
+  workspace with no `summaries.json` yet is a first run and is measured in full.
+- `全量` / `从头` / `全部` / `all` / `full` → everything on record (no `--since`)
 - `2026-08-01` → from that date until today
 - `2026-08-01 2026-08-07` → an inclusive range
 - `today` / `yesterday` / `week` → resolve with `date` first, in the configured timezone
+
+The incremental run is the routine one: it writes summaries for the new days
+and answers for that range. When the user also wants the whole-period picture
+("累计多少了"), add the headline totals from a second, full run rather than
+turning the incremental run into a full one.
 
 ## Workspace and data
 
@@ -34,13 +44,69 @@ numbers.
     file is the only remaining record. Maintained automatically.
   - `summaries.json` — daily delivery notes, `{date: {project: {"s": text, "refs": [[label, url]]}}}`,
     written by this skill (see step 4).
-- Both files are **updated incrementally, never rewritten wholesale**. Do not
+  - `manual.jsonl` — work that touched no agent (design sessions, meetings,
+    calls), one JSON object per line, written by the `log-hours` skill. Read on
+    every run; `--no-manual` leaves it out. See **Work that never touched an agent**.
+- These files are **updated incrementally, never rewritten wholesale**. Do not
   delete them and do not clear them to "recalculate from scratch".
 - Optional config: `~/.dev-hours/config.json` (or `.dev-hours.json` in the project
   directory). See `{skill}/config.example.json` — language, timezone, currency,
   hourly rate, client name, issue-repo mapping and the counting thresholds. Read
   it before writing summaries; it tells you which repo an issue number belongs to
   and which language to write in.
+
+## Projects inside the workspace
+
+**A session directory is not a project.** A workspace like `~/work/RiverTeam` is
+often just a folder holding several repositories: the agent was started there so
+it could work across `RiverTeam/api` and `RiverTeam/web` in one go. Filing those
+hours under "RiverTeam root" is where the session lived, and useless on an
+invoice.
+
+So the repository each stretch of a session actually worked in is read out of the
+transcript, and the hours, the tokens and the prompts are filed under it —
+**wherever the session was started**. A session opened in `api` that spends the
+afternoon in `web` spent it on `web`. A directory counts as a repository when it
+carries a `.git` (configurable: `projects.markers`); its worktrees
+(`api.worktrees/x`, `api/.claude/worktrees/x`, `api-wt-x`) are the repository,
+not projects of their own, and a worktree already pruned is still recognised by
+its name.
+
+What keeps this honest is not a rule about names but **what counts as
+evidence**, in this order:
+
+1. what the event itself named — a file an edit wrote, a directory a command
+   `cd`-ed into;
+2. the shell's own directory, recorded on every event.
+
+A file merely *read* elsewhere leaves no trace, and neither does `git -C`: both
+are looking, not working. So the usual failure mode is under-attribution, not
+over: a repository worked on entirely through one-shot `cd other && …` commands
+issued from another repository's worktree only earns the moments those commands
+name. Say so if a number looks low.
+
+**Nothing is invented.** Work that points at no repository — the workspace root
+itself, or a workspace that is one plain repository — stays under the workspace
+root, which shows up as "<workspace> root". Seeing that row is normal.
+
+### Work that is not this workspace's
+
+A session opened here can spend an hour in a repository somewhere else — the
+person's own tooling, another client, a library they maintain. That hour is not
+this workspace's to bill, and it is **dropped**, not banked under the workspace
+root. The console says how much:
+
+```
+Excluded: 7.3h (44 message(s)) spent in repositories outside this workspace …
+```
+
+Say that number out loud when the user asks why a total moved. Only a repository
+counts as "somewhere else": a scratch file, a temp directory or the agent's own
+state directory says nothing about whose work an hour is, so those never move
+anything. `--keep-outside-work` counts it anyway.
+
+`--no-subprojects` turns the whole detection off and files everything under the
+session directory, if you ever need to compare against the old numbers.
 
 ## Codex sessions
 
@@ -68,6 +134,36 @@ matching rollout is a separate timeline: agent "sum" adds the timelines while
 measure one agent alone; `auto` (the default) reads both and skips whichever is
 not installed.
 
+## Work that never touched an agent
+
+A design session in Claude Design, a meeting, a call with the client, an
+afternoon reading a spec: real work, no transcript. It is logged by hand into
+`~/.dev-hours/<workspace>/manual.jsonl` — by the **`log-hours` skill** when the
+user says "记一下…" / "log …", or directly:
+
+```bash
+python3 {skill}/scripts/log_hours.py add --date 2026-09-17 --start 14:00 --end 16:00 \
+    --project qagent-desktop --kind design --note "设置页设计（Claude Design）"
+python3 {skill}/scripts/log_hours.py list --since 2026-09-01
+python3 {skill}/scripts/log_hours.py projects     # names an entry may be filed under
+```
+
+This skill only *reads* that file; it never writes it. What matters here:
+
+- **Logged work is user hours, not a category of its own.** It is the same
+  person doing the same kind of work, so it is counted in `user_hours` and
+  nowhere else — no column, card or legend. An entry with a start and an end is
+  an interval like the agent's and the user's and merges with them, so a meeting
+  held while a subagent kept running is one hour. An entry with only a duration
+  is added on top and the console says how much was counted that way — mention
+  it if the user asks why a total looks high.
+- **The `--json` payload carries the entries** (`manual_entries` per day and
+  project: kind, note, slot, hours, refs). Those notes are the only record of
+  that work, so step 4 must fold them into the day's summary; a project whose
+  hours are all logged still gets a summary, and its notes are the material.
+- A malformed line stops the run and names the line; fix the file, do not
+  delete it.
+
 ## Language
 
 The scripts default to Chinese (`zh`). Match the deliverable to the person
@@ -84,13 +180,16 @@ inside it do not disagree.
 
 ## Steps
 
-1. Resolve the dates (`today` / `yesterday` / `week` → `YYYY-MM-DD` via `date`).
+1. Resolve the dates (`today` / `yesterday` / `week` → `YYYY-MM-DD` via `date`;
+   no arguments → `--since last`, no `--until`).
 
 2. Get the numbers. This step is a deterministic calculation — never estimate the
    figures yourself:
 
    ```bash
    python3 {skill}/scripts/dev_hours.py --since <from> --until <to> --slots
+   # the incremental default:
+   python3 {skill}/scripts/dev_hours.py --since last --slots
    ```
 
    `--slots` lists the working blocks of each day and project (adjacent active
@@ -106,9 +205,11 @@ inside it do not disagree.
 
 4. Before writing daily summaries, **read `~/.dev-hours/<workspace>/summaries.json`**.
    Reuse the entries that already exist; write new ones only for missing days (and
-   for today, or days whose numbers clearly changed). **Merge** the new entries back
-   — never overwrite the whole file: days outside this range, and days with no
-   transcript material this time, must survive untouched.
+   for today, or days whose numbers clearly changed). On an incremental run the
+   first day of the range already has a summary: re-read that day's prompts and
+   extend the summary only if the day gained work since it was written. **Merge**
+   the new entries back — never overwrite the whole file: days outside this
+   range, and days with no transcript material this time, must survive untouched.
 
    A summary is a delivery note for the client: **what was delivered, not how it
    was done.**
@@ -128,8 +229,15 @@ inside it do not disagree.
      payload is the checklist: walk `days[<date>]` and write an entry for each
      project in it, under that same project key. A project left out shows up in
      the report as an hours row with a blank line under it.
+   - **Logged work goes into the same summary.** `manual_entries` in the payload
+     are the design sessions, meetings and calls the user logged by hand for
+     that day and project; write what they delivered ("settings page designed",
+     "requirements confirmed with the client") alongside the agent work, and
+     carry their `refs` over. Do not leave them out because they have no
+     transcript — the note is the transcript.
    - **A summary belongs to the project whose sessions produced it.** Hours are
-     attributed by the session's directory, and summaries follow the same rule.
+     attributed by the repository the session worked in, and summaries follow the
+     same rule.
      Work driven from one project's sessions into another repository is written
      under the driving project, with the other repository's issue/PR as a
      reference — never folded into the other project's entry, which would leave
@@ -153,6 +261,26 @@ inside it do not disagree.
    `--currency` fill in the invoice sheet; without a rate the sheet still ships,
    with an empty rate cell the client or the user can fill in.
 
+   A published HTML report is a whole-period document: when one already exists
+   for this workspace (an artifact URL the user or memory points at), regenerate
+   it **without** `--since`/`--until` and republish to the same URL, so the link
+   never goes stale while the summaries move on. An incremental run that only
+   writes summaries does not touch it unless the user asks for the report.
+
+   **The workbook is deliberately narrow**: billable hours, cost, and one column
+   of working blocks with the agent's and the user's merged into it. The split
+   between agent and user hours, and the token counts behind the cost, are an
+   internal matter — add them with `--xlsx-detail` only when the user asks for
+   them ("把 Agent 工时也导出来", "show the token breakdown").
+
+   **The Daily sheet is one line per day**, not per project: the projects of a
+   day are listed in one cell (`api、web`), their blocks merge into one span,
+   and each project's delivery note is named on its own line. The hours on that
+   line are the *day's* — billable and agent-dedup merge across projects, so
+   the column adds up to the headline instead of overshooting it. That makes
+   step 4 matter more, not less: a project with hours and no summary now leaves
+   an unnamed project in a shared cell.
+
    Excel export needs `openpyxl`; if it is missing the script says so — install it
    with `pip install openpyxl` (or `pip3`), then rerun.
 
@@ -171,8 +299,9 @@ inside it do not disagree.
    ## Daily detail
    ### <date> (<weekday>)  agent Xh / user Xh / total Xh
    - **<project>** (agent Xh / user Xh / total Xh): <what was delivered>
-     - agent blocks: 11:06~12:36, 13:07~14:21 … (agent_slots)
-     - user blocks: 10:57~11:10, 12:10~12:24 … (user_slots; blocks under 5 min can be dropped)
+     - working blocks: 10:57~12:36, 13:07~14:21 … (work_slots; blocks under 5 min
+       can be dropped. `agent_slots` / `user_slots` are still there when someone
+       asks to see them apart)
    ```
 
 ## Rules that protect the data
@@ -187,13 +316,18 @@ inside it do not disagree.
 
 | Flag | Effect |
 |---|---|
+| `--since last` | incremental: from the last day with a summary (inclusive); full run when there is none |
 | `--slots` | list working blocks per day and project |
 | `--json` | machine-readable output including prompts |
 | `--xlsx PATH` | Excel workbook: summary, daily timesheet, invoice |
+| `--xlsx-detail` | workbook: add the agent/user hour breakdown and the token columns |
 | `--html PATH` | standalone HTML report |
 | `--rate N` / `--currency X` | invoice rate and currency |
 | `--lang en\|zh` | output language (default `zh`; see **Language** above) |
 | `--source claude\|codex\|auto` | which agent history to read (default `auto` = both) |
+| `--no-manual` | leave out the hand-logged work in `manual.jsonl` |
 | `--client NAME` / `--title TEXT` | what the report says at the top |
+| `--keep-outside-work` | count time this workspace's sessions spent in repositories outside it (default: dropped) |
+| `--no-subprojects` | file every session under its session directory, without reading the repositories out of the transcript |
 | `--no-cache` | recompute from what is on disk (loses pruned history — see attribution.md) |
 | `--prune-missing` | **destructive**: drop archived sessions from the cache |

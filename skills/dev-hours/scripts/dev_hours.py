@@ -32,13 +32,21 @@ answers when an agent does the typing:
       first message of a session is never free;
     - identical messages within 5 minutes in the same project are retries and
       are deduplicated.
+  Work that touched no agent at all -- a design session in a web tool, a
+  meeting, a call -- leaves no transcript to measure, so it is written down by
+  hand instead (log_hours.py, <data-dir>/<workspace>/manual.jsonl) and counted
+  here rather than in a column of its own: it is the same person doing the same
+  kind of work. An entry with a start and an end is an interval like the rest
+  and merges with them, so an hour of meeting held while an agent kept running
+  is one hour and not two; an entry that is only a duration has no position on
+  the clock and is added on top. The notes of those entries are kept (they are
+  the only record of that work), the hours are not held apart.
 
 [Billable hours] The union of the deduplicated agent intervals and the user
-  intervals: the wall clock this work actually occupied. Time spent watching the
-  agent work is counted once, so
-  max(agent dedup, user) <= billable <= agent dedup + user. The TOTAL row merges
-  across projects again, so it is smaller than the sum of its rows. This is the
-  number to put on an invoice.
+  intervals: the wall clock this work actually occupied. Time spent watching
+  the agent work is counted once, so max(agent dedup, user) <= billable <=
+  agent dedup + user. The TOTAL row merges across projects again, so it is
+  smaller than the sum of its rows. This is the number to put on an invoice.
 
 [Usage and cost] Token counts come from the usage field of assistant events
   (Claude Code) or the per-turn token_count events (Codex), deduplicated by
@@ -49,6 +57,19 @@ answers when an agent does the typing:
 
 Scope: by default the sessions of the current directory tree, i.e. the workspace
 you run this in. --root-dir points somewhere else without cd-ing.
+
+Projects: a session directory is not a project. A workspace that merely holds
+several repositories is worked on from its root, so the repository each stretch
+of a session actually belonged to is read out of the transcript -- the recorded
+cwd of every event, and the working directory of the edits and shell commands
+it ran -- and the hours are filed under it (see projects.py). Work that points
+at no repository stays under the workspace root, and where the work happened
+beats where the session was started -- a session opened in one repository that
+spends the afternoon in the one next door spent it there. The reverse also
+holds: a
+session of this workspace that spends an hour in a repository *outside* it is
+working on something else, and that hour is dropped rather than banked under
+the workspace root (--keep-outside-work keeps it).
 
 Cache and history: parse results are cached per session file under
 <data-dir>/<workspace>/events-cache.json, invalidated by mtime+size and by the
@@ -62,6 +83,7 @@ user prompts of each day, so an LLM can summarise what was delivered), --xlsx
 for a client-facing Excel workbook and --html for a standalone report page.
 """
 import argparse
+import bisect
 import json
 import os
 import re
@@ -72,9 +94,15 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import load_config, resolve_lang, symbol_for  # noqa: E402
-from i18n import t  # noqa: E402
-from sources import claude as claude_src, codex as codex_src  # noqa: E402
+from i18n import t, week_span  # noqa: E402
+from projects import (DEFAULT_MARKERS, OUTSIDE,  # noqa: E402
+                      ProjectResolver, fill as fill_projects)
+from sources import claude as claude_src, codex as codex_src, manual as manual_src  # noqa: E402
 
+# The agent histories. Hand-logged work (sources/manual.py) is not one of
+# these: it has no transcript to scan and no cache to keep, it is read straight
+# from <data-dir>/<workspace>/manual.jsonl further down and folded into the
+# user hours.
 SOURCES = {claude_src.NAME: claude_src, codex_src.NAME: codex_src}
 
 PRICING_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
@@ -204,16 +232,30 @@ def fmt_tok(n):
     return str(int(n))
 
 
+def last_summary_day(path):
+    """The latest date with a delivery summary, or None when there is none."""
+    try:
+        with open(path) as f:
+            days = [d for d, projs in json.load(f).items() if projs]
+    except (OSError, ValueError):
+        return None
+    return max(days) if days else None
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         description='Measure development hours from Claude Code and Codex session history.')
-    ap.add_argument('--since', help='YYYY-MM-DD, inclusive')
+    ap.add_argument('--since', help="YYYY-MM-DD, inclusive; 'last' = from the last day that "
+                                    'already has a delivery summary (the incremental run)')
     ap.add_argument('--until', help='YYYY-MM-DD, inclusive')
     ap.add_argument('--json', action='store_true',
                     help='machine-readable output, including each day\'s prompts and time blocks')
     ap.add_argument('--slots', action='store_true',
                     help='console output: list the working blocks of each day')
     ap.add_argument('--xlsx', metavar='PATH', help='write a client-facing Excel workbook')
+    ap.add_argument('--xlsx-detail', action='store_true',
+                    help='workbook: add the agent/user hour breakdown and the token columns '
+                         '(default: billable hours and cost only)')
     ap.add_argument('--html', metavar='PATH', help='write a standalone HTML report')
     ap.add_argument('--summaries', metavar='PATH',
                     help='daily delivery summaries to embed in the xlsx/html report '
@@ -238,6 +280,15 @@ def build_parser():
     ap.add_argument('--client', help='client name to print on the report')
     ap.add_argument('--title', help='report title')
     ap.add_argument('--tz', type=float, help='hours east of UTC used to split days (e.g. 8, -5)')
+    ap.add_argument('--keep-outside-work', action='store_true',
+                    help='count time a session spent in repositories outside this workspace '
+                         '(default: drop it -- it belongs to whatever it was working on)')
+    ap.add_argument('--no-subprojects', action='store_true',
+                    help='file every session under its session directory, without reading '
+                         'the repositories it worked in out of the transcript')
+    ap.add_argument('--no-manual', action='store_true',
+                    help='leave out the hand-logged work in <data-dir>/<workspace>/manual.jsonl '
+                         '(default: counted as user hours, like the rest of the human work)')
     ap.add_argument('--no-cache', action='store_true',
                     help='ignore the cache; only counts sessions still on disk, does not write back')
     ap.add_argument('--prune-missing', action='store_true',
@@ -259,14 +310,31 @@ def main():
     th = cfg['thresholds']
     TZ = timezone(timedelta(hours=cfg['timezone']))
 
-    since = datetime.strptime(args.since, '%Y-%m-%d').replace(tzinfo=TZ) if args.since else None
-    until = datetime.strptime(args.until, '%Y-%m-%d').replace(tzinfo=TZ) + timedelta(days=1) if args.until else None
-
     root_dir = os.path.abspath(args.root_dir)
     prefix = args.prefix or claude_src.prefix_for(root_dir)
+    pcfg = cfg.get('projects') or {}
+    resolver = ProjectResolver(root_dir, prefix, markers=pcfg.get('markers') or DEFAULT_MARKERS,
+                               enabled=pcfg.get('detect_subprojects', True)
+                               and not args.no_subprojects,
+                               drop_outside=pcfg.get('drop_outside_work', True)
+                               and not args.keep_outside_work)
     scope = os.path.basename(root_dir)
     scope_dir = os.path.join(args.data_dir, scope)
     os.makedirs(scope_dir, exist_ok=True)
+    summaries_path = args.summaries or os.path.join(scope_dir, 'summaries.json')
+
+    # `--since last` is the incremental run: from the last day that already has
+    # a delivery summary (inclusive -- that day may have grown since it was
+    # written) up to now. A workspace with no summaries yet has nothing to
+    # continue from, so it is measured in full, and the console says so.
+    if args.since == 'last':
+        args.since = last_summary_day(summaries_path)
+        if args.since is None:
+            print(t('con.since_last.none', lang), file=sys.stderr)
+        else:
+            print(t('con.since_last', lang, day=args.since), file=sys.stderr)
+    since = datetime.strptime(args.since, '%Y-%m-%d').replace(tzinfo=TZ) if args.since else None
+    until = datetime.strptime(args.until, '%Y-%m-%d').replace(tzinfo=TZ) + timedelta(days=1) if args.until else None
     cache_path = os.path.join(scope_dir, 'events-cache.json')
     cache, cache_dirty = {}, False
     if not args.no_cache and os.path.exists(cache_path):
@@ -277,27 +345,66 @@ def main():
             cache = {}
 
     days = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))  # day -> proj -> [agent, user]
+    outside = [0.0, 0]   # [seconds, messages] spent on projects beyond this workspace
     human_msgs = []    # (t, project, full text) global timeline
     intervals = []     # (start, end, project, kind) active intervals, for the block view
     usage_by_req = {}  # requestId -> (t, proj, model, usage); later events win
 
     def consume(pname, data):
-        """Fold one parsed session into the totals (from disk or from the cache)."""
+        """Fold one parsed session into the totals (from disk or from the cache).
+
+        `pname` is where the session lived; the directories it recorded say
+        which repository inside the workspace each stretch of it was actually
+        about, so every event carries its own project and one session can
+        contribute to two of them. Records cached before this existed carry no
+        directories and simply stay under `pname`.
+        """
+        # Each distinct directory of this session -> the project it belongs to.
+        named = [resolver(d) for d in (data.get('dirs') or [])]
+
+        def hint(idx):
+            return named[idx] if 0 <= idx < len(named) else None
+
+        evs = []
+        for ev in data['events']:
+            # What the event named itself comes first -- an edit written there,
+            # a command that cd-ed there. The shell's own directory is the
+            # fallback: it is where the terminal happens to be, and it stays put
+            # while `cd x && make` or an absolute path does the work elsewhere.
+            p = hint(ev[4] if len(ev) > 4 else -1)
+            if p is None:
+                p = hint(ev[3] if len(ev) > 3 else -1)
+            evs.append((parse_ts(ev[0]), ev[1], ev[2], p))
+        evs.sort(key=lambda e: e[0])
+        ev_projects = fill_projects([e[3] for e in evs], pname)
+        ev_times = [e[0] for e in evs]
+
+        def project_at(ts):
+            """The project this session was working on at a point in time."""
+            if not evs:
+                return pname
+            return ev_projects[max(bisect.bisect_right(ev_times, ts) - 1, 0)]
+
         for rid, ts, model, i, o, c5, c1, cr in data['usage']:
-            usage_by_req[rid] = (parse_ts(ts), pname, model,
+            at = parse_ts(ts)
+            proj = project_at(at)
+            if proj == OUTSIDE:
+                continue      # another project's tokens
+            usage_by_req[rid] = (at, proj, model,
                                  {'in': i, 'out': o, 'c5m': c5, 'c1h': c1, 'cread': cr})
-        evs = [(parse_ts(ts), h, txt) for ts, h, txt in data['events']]
         if not evs:
             return
-        evs.sort(key=lambda e: e[0])
         if since and evs[-1][0] < since:
             return
         if until and evs[0][0] >= until:
             return
-        for (ts, h, txt) in evs:
+        # A message on a project beyond this workspace stays on the timeline --
+        # it is still the same person, and the next message's gap is measured
+        # from it -- but nothing is credited to this workspace for it.
+        for (ts, h, txt, _), proj in zip(evs, ev_projects):
             if h and txt and (not since or ts >= since) and (not until or ts < until):
-                human_msgs.append((ts, pname, txt))
-        for (t0, _, _), (t1, human1, _) in zip(evs, evs[1:]):
+                human_msgs.append((ts, proj, txt))
+        for (t0, _, _, _), (t1, human1, _, _), proj in zip(evs, evs[1:], ev_projects[1:]):
             if human1:
                 continue  # user hours are computed on the global timeline instead
             if since and t1 < since:
@@ -305,9 +412,13 @@ def main():
             if until and t1 >= until:
                 continue
             gap = (t1 - t0).total_seconds()
-            if 0 < gap <= th['agent_gap_max']:
-                days[t1.astimezone(TZ).strftime('%Y-%m-%d')][pname][0] += gap
-                intervals.append((t0, t1, pname, 'agent'))
+            if not 0 < gap <= th['agent_gap_max']:
+                continue
+            if proj == OUTSIDE:
+                outside[0] += gap
+                continue
+            days[t1.astimezone(TZ).strftime('%Y-%m-%d')][proj][0] += gap
+            intervals.append((t0, t1, proj, 'agent'))
 
     # Which histories to read, and where each one lives. 'auto' skips a source
     # whose home is not on this machine.
@@ -405,35 +516,86 @@ def main():
     for ts, p, txt in deduped:
         day = ts.astimezone(TZ).strftime('%Y-%m-%d')
         short = txt[:PROMPT_MAX_LEN] + ('…' if len(txt) > PROMPT_MAX_LEN else '')
-        prompts[day][p].append(short)
         est = typing_est(txt, th)
         gap = (ts - prev_t).total_seconds() if prev_t else None
         if gap is None or gap > th['user_gap_max']:
             credit = max(th['user_away_credit'], est)
         else:
             credit = max(gap, est)
+        prev_t = ts
+        if p == OUTSIDE:
+            outside[0] += credit
+            outside[1] += 1
+            continue
+        prompts[day][p].append(short)
         days[day][p][1] += credit
         intervals.append((ts - timedelta(seconds=credit), ts, p, 'user'))
-        prev_t = ts
 
-    # Working blocks: per day and project, agent and user merged separately
-    # (adjacent intervals closer than slot_merge_gap become one block).
-    slots = defaultdict(lambda: defaultdict(lambda: {'agent': [], 'user': []}))
-    by_key = defaultdict(list)
-    for s, e, p, kind in intervals:
-        by_key[(p, kind)].append((s, e))
-    for (p, kind), ivs in by_key.items():
-        ivs.sort()
-        cur = None
-        for s, e in ivs:
+    # Pass C: work that never touched an agent -- a design session in a web
+    # tool, a meeting, a call -- logged by hand (log_hours.py). It is the same
+    # person working, so it lands in the user hours of pass B rather than in a
+    # category of its own; only the notes are kept apart, because nothing else
+    # records what that time was. An entry with a start and an end is an
+    # interval like the others and merges with them, so an hour in a meeting
+    # while a subagent kept running is one hour. An entry that is only a
+    # duration has no place on the clock: it is added on top and flagged as
+    # such, never merged.
+    manual_entries = defaultdict(lambda: defaultdict(list))   # day -> proj -> [entry]
+    floating = defaultdict(lambda: defaultdict(float))        # day -> proj -> seconds with no time of day
+    floating_day = defaultdict(float)
+    if not args.no_manual:
+        for ent in manual_src.load(scope_dir):
+            iv = manual_src.interval(ent, TZ)
+            # Filed under the day it ended, like every other interval here (an
+            # agent gap is charged to the day of its later event), so a stretch
+            # that crosses midnight keeps its hours and its block on one day.
+            at = iv[1] if iv else datetime.strptime(ent['date'], '%Y-%m-%d').replace(tzinfo=TZ)
+            if since and at < since:
+                continue
+            if until and at >= until:
+                continue
+            day = at.astimezone(TZ).strftime('%Y-%m-%d')
+            p = ent['project']
+            secs = manual_src.seconds(ent)
+            days[day][p][1] += secs
+            manual_entries[day][p].append(ent)
+            if iv:
+                intervals.append((iv[0], iv[1], p, 'user'))
+            else:
+                floating[day][p] += secs
+                floating_day[day] += secs
+
+    # Working blocks: per day and project. 'agent' and 'user' are kept apart
+    # for the reports that show them; 'work' is the two merged, which is what a
+    # client wants to read -- one column of the hours of the day that were
+    # occupied. Adjacent intervals closer than slot_merge_gap become one block.
+    slots = defaultdict(lambda: defaultdict(lambda: {'agent': [], 'user': [], 'work': []}))
+    day_slots = defaultdict(list)    # day -> blocks merged across every project
+
+    def merge_blocks(ivs):
+        out, cur = [], None
+        for s, e in sorted(ivs):
             if cur and (s - cur['end']).total_seconds() <= th['slot_merge_gap']:
                 cur['end'] = max(cur['end'], e)
             else:
                 if cur:
-                    slots[cur['end'].astimezone(TZ).strftime('%Y-%m-%d')][p][kind].append(cur)
+                    out.append(cur)
                 cur = {'start': s, 'end': e}
         if cur:
-            slots[cur['end'].astimezone(TZ).strftime('%Y-%m-%d')][p][kind].append(cur)
+            out.append(cur)
+        return out
+
+    by_key = defaultdict(list)
+    for s, e, p, kind in intervals:
+        by_key[(p, kind)].append((s, e))
+        by_key[(p, 'work')].append((s, e))
+    for (p, kind), ivs in by_key.items():
+        for b in merge_blocks(ivs):
+            slots[b['end'].astimezone(TZ).strftime('%Y-%m-%d')][p][kind].append(b)
+    # The day as one line, which is how a timesheet reads: the projects of a day
+    # are worked in the same stretches, so their blocks merge rather than stack.
+    for b in merge_blocks([(s, e) for s, e, _, _ in intervals]):
+        day_slots[b['end'].astimezone(TZ).strftime('%Y-%m-%d')].append(b)
 
     def union_secs(ivs):
         """Total length of a set of intervals after merging the overlaps."""
@@ -451,6 +613,7 @@ def main():
 
     aiv = defaultdict(lambda: defaultdict(list))   # day -> proj -> [(s,e)]  agent only
     aiv_day = defaultdict(list)                    # day -> [(s,e)]  across projects
+    uiv = defaultdict(lambda: defaultdict(list))   # day -> proj -> [(s,e)]  user, logged included
     tiv = defaultdict(lambda: defaultdict(list))   # day -> proj -> [(s,e)]  agent + user
     tiv_day = defaultdict(list)
     for s, e, p, kind in intervals:
@@ -460,12 +623,29 @@ def main():
         if kind == 'agent':
             aiv[day][p].append((s, e))
             aiv_day[day].append((s, e))
+        else:
+            uiv[day][p].append((s, e))
     dedup = {day: {p: union_secs(v) for p, v in aiv[day].items()} for day in aiv}
     dedup_day = {day: union_secs(v) for day, v in aiv_day.items()}
-    # Billable: agent-dedup intervals unioned with user intervals, so watching
-    # the agent work is counted once.
-    total = {day: {p: union_secs(v) for p, v in tiv[day].items()} for day in tiv}
-    total_day = {day: union_secs(v) for day, v in tiv_day.items()}
+    # User hours: the union of those intervals rather than their sum, now that
+    # hand-logged work is among them -- an afternoon spent in a meeting while
+    # also typing at an agent was one afternoon. The message-driven intervals
+    # of pass B never overlap each other (each one credits the gap since the
+    # previous message anywhere), so a workspace with nothing logged keeps
+    # exactly the hours it had. A logged duration with no time of day is not an
+    # interval and stays additive.
+    for day in uiv:
+        for p, ivs in uiv[day].items():
+            days[day][p][1] = union_secs(ivs) + floating.get(day, {}).get(p, 0.0)
+    # Billable: agent-dedup intervals unioned with the user ones, so watching
+    # the agent work is counted once. Hand-logged durations without a time of
+    # day cannot join the union; they go on top.
+    total = defaultdict(dict)
+    for day in set(tiv) | set(floating):
+        for p in set(tiv.get(day, {})) | set(floating.get(day, {})):
+            total[day][p] = union_secs(tiv[day][p]) + floating[day][p]
+    total_day = {day: union_secs(tiv_day[day]) + floating_day[day]
+                 for day in set(tiv_day) | set(floating_day)}
 
     # Token usage aggregated per day/project/model (already deduped by requestId)
     ZERO = {'in': 0, 'out': 0, 'c5m': 0, 'c1h': 0, 'cread': 0, 'reqs': 0}
@@ -493,14 +673,21 @@ def main():
     def payload(with_prompts):
         out = {'scope': scope, 'since': args.since, 'until': args.until,
                'pricing_source': pricing_src, 'archived_sessions': len(archived),
+               'outside_hours': round(outside[0] / 3600, 2),
+               'outside_messages': outside[1],
                'config': {'lang': lang, 'currency': cfg['currency'],
                           'currency_symbol': symbol_for(cfg['currency'], cfg['currency_symbol']),
                           'rate': cfg['rate'],
                           'client': cfg['client'], 'report_title': cfg['report_title'],
                           'timezone': cfg['timezone'], 'thresholds': th},
+               'day_work_slots': {day: [f'{hhmm(b["start"])}~{hhmm(b["end"])}' for b in bs]
+                                  for day, bs in sorted(day_slots.items())},
                'day_agent_dedup_hours': {day: round(v / 3600, 2) for day, v in sorted(dedup_day.items())},
                'day_total_hours': {day: round(v / 3600, 2) for day, v in sorted(total_day.items())},
                'total_hours': round(sum(total_day.values()) / 3600, 2),
+               # Of the user hours, the part that was logged without a time of
+               # day: it could not join any union, so the reports say so.
+               'user_hours_unanchored': round(sum(floating_day.values()) / 3600, 2),
                'days': {}}
         for day in sorted(days):
             out['days'][day] = {}
@@ -525,6 +712,17 @@ def main():
                     'total_hours': round(total.get(day, {}).get(p, 0) / 3600, 2),
                     'agent_slots': [f'{hhmm(s["start"])}~{hhmm(s["end"])}' for s in slots[day][p]['agent']],
                     'user_slots': [f'{hhmm(s["start"])}~{hhmm(s["end"])}' for s in slots[day][p]['user']],
+                    'work_slots': [f'{hhmm(s["start"])}~{hhmm(s["end"])}' for s in slots[day][p]['work']],
+                    # What the hand-logged part of those user hours was, entry by
+                    # entry: the reports print it and the summariser reads it --
+                    # these notes are the only record of that work, there is no
+                    # transcript behind it.
+                    'manual_entries': [
+                        {'id': e['id'], 'kind': e['kind'], 'note': e['note'],
+                         'hours': round(manual_src.seconds(e) / 3600, 2),
+                         'slot': f'{e["start"]}~{e["end"]}' if manual_src.is_anchored(e) else None,
+                         'refs': e.get('refs', []), 'origin': e.get('origin', 'hand')}
+                        for e in manual_entries[day][p]],
                 }
                 if with_prompts:
                     ps = prompts[day][p][:PROMPTS_PER_DAY_MAX]
@@ -534,16 +732,15 @@ def main():
         return out
 
     def load_summaries():
-        path = args.summaries or os.path.join(scope_dir, 'summaries.json')
-        if os.path.exists(path):
-            with open(path) as f:
+        if os.path.exists(summaries_path):
+            with open(summaries_path) as f:
                 return json.load(f)
         return {}
 
     wrote_file = False
     if args.xlsx:
         from export_xlsx import write_workbook
-        write_workbook(payload(False), load_summaries(), args.xlsx)
+        write_workbook(payload(False), load_summaries(), args.xlsx, detail=args.xlsx_detail)
         print(t('con.wrote', lang, path=args.xlsx))
         wrote_file = True
     if args.html:
@@ -570,11 +767,16 @@ def main():
     print(t('con.header.pricing', lang, src=pricing_src))
     if cfg_path:
         print(f'config: {cfg_path}')
+    if outside[0]:
+        print(t('con.header.outside', lang, h=outside[0] / 3600, n=outside[1]))
     if archived:
         print(t('con.header.archived', lang, n=len(archived)))
     elif args.no_cache:
         print(t('con.header.nocache', lang))
     print()
+
+    def row(a, dd, u, tt):
+        return t('con.row', lang, a=fmt(a), d=fmt(dd), u=fmt(u), t=fmt(tt))
 
     print(t('con.sec.daily', lang))
     for day in sorted(days):
@@ -586,12 +788,16 @@ def main():
             a, u = days[day][p]
             dd = dedup.get(day, {}).get(p, 0)
             tt = total.get(day, {}).get(p, 0)
-            print(f'    {p:<26}' + t('con.row', lang, a=fmt(a), d=fmt(dd), u=fmt(u), t=fmt(tt)))
+            print(f'    {p:<26}' + row(a, dd, u, tt))
             if args.slots:
                 for kind in ('agent', 'user'):
                     ranges = '  '.join(f'{hhmm(s["start"])}~{hhmm(s["end"])}' for s in slots[day][p][kind])
                     if ranges:
                         print(f'        {t("con.slot." + kind, lang)}: {ranges}')
+            for e in manual_entries[day][p]:
+                when = f'{e["start"]}~{e["end"]}' if manual_src.is_anchored(e) else t('con.logged.floating', lang)
+                print(f'        [{t("m.kind." + e["kind"], lang)}] {when}  '
+                      f'{manual_src.seconds(e) / 3600:.1f}h  {e["note"]}')
             for model, rec in sorted(mu[day][p].items()):
                 c = rec_cost(model, rec)
                 cost_s = f'≈${c:.2f}' if c is not None else t('con.noprice', lang)
@@ -621,14 +827,14 @@ def main():
         a, u, dd, tt = proj[p]
         ta += a
         tu += u
-        print(f'{p:<28}' + t('con.row', lang, a=fmt(a), d=fmt(dd), u=fmt(u), t=fmt(tt))
-              + t('con.row.cost', lang, c=proj_cost[p]))
+        print(f'{p:<28}' + row(a, dd, u, tt) + t('con.row.cost', lang, c=proj_cost[p]))
     total_dedup = sum(dedup_day.values())   # the TOTAL row merges across projects
     grand_total = sum(total_day.values())
-    print(f'{t("con.total", lang):<28}'
-          + t('con.row', lang, a=fmt(ta), d=fmt(total_dedup), u=fmt(tu), t=fmt(grand_total))
+    print(f'{t("con.total", lang):<28}' + row(ta, total_dedup, tu, grand_total)
           + t('con.row.cost', lang, c=sum(proj_cost.values())))
     print(t('con.note.dedup', lang))
+    if sum(floating_day.values()):
+        print(t('con.note.floating', lang, h=sum(floating_day.values()) / 3600))
 
     print('\n' + t('con.sec.model', lang))
     mtot = defaultdict(lambda: dict(ZERO))
@@ -656,9 +862,11 @@ def main():
         for p, (a, u) in days[day].items():
             weekly[wk][0] += a
             weekly[wk][1] += u
+    lo = args.since or (min(days) if days else '')
+    hi = args.until or (max(days) if days else '')
     for wk in sorted(weekly):
         a, u, dd, tt = weekly[wk]
-        print(f'{wk:<16}' + t('con.row', lang, a=fmt(a), d=fmt(dd), u=fmt(u), t=fmt(tt)))
+        print(f'{week_span(wk, lo, hi):<24}' + row(a, dd, u, tt))
 
 
 if __name__ == '__main__':

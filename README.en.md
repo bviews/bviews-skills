@@ -7,6 +7,7 @@ English | [中文](README.md)
 | Skill | What it does |
 |---|---|
 | [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code and Codex session history, and turns them into a timesheet you can send a client. |
+| [log-hours](skills/log-hours) | Logs the work no agent saw — design sessions, meetings, research — in one sentence, so the next dev-hours run counts it. Ships together with dev-hours. |
 
 ---
 
@@ -73,6 +74,8 @@ and you measure the Acme engagement, nothing else.
 Codex or Claude Code runs the measurement, reads that period's prompts to write
 down what was delivered each day, and hands you the file. The delivery notes are
 saved, so next month it reuses what it already wrote instead of re-deriving it.
+No date range means incremental: it picks up from the last day it wrote a note
+and runs to today (the first run is the full history; say "full" to force one).
 
 You can also name the skill directly — "use dev-hours for last week" — if it does
 not pick it up on its own.
@@ -86,15 +89,64 @@ not pick it up on its own.
 | HTML report | A link the client can open, or a monthly summary you keep |
 
 The workbook has three sheets: **Summary** (headline hours and cost, then per
-project, per week, per agent and model), **Daily** (one row per day and project with the
-working blocks, what was delivered and links to the issues), and **Invoice**
+project, per week, per agent and model), **Daily** (one row per day: the projects it touched,
+the blocks of the day that were occupied, what each of them delivered, and links
+to the issues), and **Invoice**
 (hours × an editable rate cell, as live formulas, so the client can see how the
 total is built).
+
+It shows only what the client is buying: billable hours, cost, and one column of
+working blocks with the agent's and yours merged into it. How the hours split
+between agent and human, and where the tokens went, is internal — ask for it
+("include the agent hours too") and it comes back (`--xlsx-detail`).
 
 ![Daily sheet of the workbook](docs/screenshots/workbook-daily.png)
 
 A [sample report](examples/report.html) and [workbook](examples/hours.xlsx) built
 from made-up data live in [`examples/`](examples), in English and Chinese.
+
+### Projects are repositories, not the directory you launched from
+
+My `~/projects/RiverTeam` holds several repositories. The session was started at
+the RiverTeam root because that run had to touch `qagent-saas` and `qagent-aas`
+both. Filing all of it under "RiverTeam root" is useless on an invoice.
+
+So the project is read out of the transcript: every event carries the directory it
+happened in, and the files the agent edited and the commands it ran name their
+own. A directory carrying a `.git` is a repository, and that stretch's hours,
+tokens and prompts are filed under it.
+
+Where the session was started does not matter: one opened in `api` that spends
+the afternoon in `web` spent it on `web`. Worktrees are the repository they
+belong to (`api.worktrees/x`, `api-wt-x`, `api/.claude/worktrees/x` are all
+`api`), pruned ones included — those are recognised by name.
+
+What keeps it from inventing anything is what counts as evidence, in order:
+
+1. **what the event named** — the file an edit wrote, the directory a command
+   `cd`-ed into: a deliberate act;
+2. **the shell's own directory**, recorded on every event, as the fallback.
+
+A file merely read next door leaves no trace, and neither does `git -C`: looking
+is not working. So it under-attributes rather than over — a repository driven
+entirely through one-shot `cd other && …` commands from somewhere else earns
+only the moments those commands name. Work pointing at no repository stays under
+`<workspace> root`.
+
+The reverse holds too: a session opened here that spends an hour in a repository
+*outside* the workspace — your own tooling, another client, a library you
+maintain — is not doing this workspace's work, so that hour is dropped rather
+than banked under the root. The console says how much it removed:
+
+```
+Excluded: 7.3h (44 message(s)) spent in repositories outside this workspace …
+```
+
+Only a repository counts as "somewhere else"; a scratch file, `/tmp` or the
+agent's own state directory says nothing about whose hour it is.
+`--keep-outside-work` counts it anyway.
+
+`--no-subprojects` turns the whole detection off.
 
 ### Four numbers, because "how long" has more than one honest answer
 
@@ -104,7 +156,7 @@ When an agent does the typing, the question splits:
 |---|---|---|
 | **Agent hours — sum** | Parallel agents added up. Five agents for an hour = 5 h. | How much work was performed. |
 | **Agent hours — dedup** | The same intervals merged. That hour = 1 h. | Machine wall clock. |
-| **User hours** | Your own time: reading, deciding, reviewing, typing. | Proof that the human hours are real. |
+| **User hours** | Your own time: reading, deciding, reviewing, typing — plus the design and meetings you logged by hand. | Proof that the human hours are real. |
 | **Billable hours** | The union of agent-dedup and user time. Watching the agent counts once. | **The number on the invoice.** |
 
 Reporting only "agent hours" overstates the bill; reporting only your typing time
@@ -112,6 +164,25 @@ understates the work. Showing all four is what makes the invoice defensible — 
 it gives you an answer when a client asks why a two-hour task cost six.
 
 Details and the exact thresholds: [`references/metrics.md`](skills/dev-hours/references/metrics.md).
+
+### Work no agent saw still counts
+
+Two hours of design in Claude Design, an hour on a call with the client, an
+afternoon with the spec: no transcript, so the tool cannot see it. The companion
+**log-hours** skill is for exactly that — one sentence, one entry:
+
+> Log it: 2 to 4 this afternoon in Claude Design on the qagent-desktop settings page
+
+> Yesterday morning, an hour with the client on requirements, file it under qagent-saas
+
+It goes into `~/.dev-hours/<workspace>/manual.jsonl` (one JSON object per line,
+readable and editable), and the next dev-hours run counts it **as user hours** —
+it is you working either way, so it gets no column and no second sheet, only its
+one-line note in the day's detail. An entry with a start and an end deduplicates
+like everything else: the hour in a meeting while a subagent kept running is one
+hour on the bill. An entry that only says "two hours" is added on top, and the
+report says how much was counted that way. The project must be a repository the
+workspace already has, so the invoice does not grow a row nobody asked for.
 
 ## Configure
 
@@ -149,7 +220,9 @@ the skill passes it through for that run.
 - **Reads** `~/.claude/projects/**/*.jsonl` and
   `~/.codex/{sessions,archived_sessions}/**/*.jsonl` — the session history Claude
   Code and Codex already write on your machine. Both are read and merged per
-  project; `--source claude|codex` narrows it to one.
+  repository; `--source claude|codex` narrows it to one.
+- **Reads** `~/.dev-hours/<workspace>/manual.jsonl` — the work you logged by
+  hand with log-hours because no agent saw it; `--no-manual` leaves it out.
 - **Writes** `~/.dev-hours/<workspace>/` — a parse cache and your daily notes.
 - **Sends** nothing anywhere. The only network call fetches the public
   [LiteLLM price table](https://github.com/BerriAI/litellm) so a newly released
@@ -167,7 +240,9 @@ commits and PRs. The rules are in
 ## Honest limitations
 
 - Time is inferred from timestamps, not observed. Thinking in the shower, reading
-  the spec on paper and arguing in Slack are invisible to it.
+  the spec on paper and arguing in Slack are invisible to it — unless you log
+  them with log-hours. Even then it records what you said, and never mines your
+  calendar or chat history to fill in the rest.
 - The cost figure is an equivalent API cost. On a subscription it is not what you
   paid; it is useful evidence of the machine work behind the bill.
 - Days are split in a fixed timezone (`timezone` in the config). Work past midnight

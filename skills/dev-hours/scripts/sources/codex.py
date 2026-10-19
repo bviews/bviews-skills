@@ -19,6 +19,11 @@ Three things differ from Claude Code and are handled here:
   uses to inject `<environment_context>`, `<recommended_plugins>`, AGENTS.md and
   friends. Both are read, injected blocks are dropped, and a message that
   appears on both channels is credited once.
+- **The working directory moves.** `turn_context` reissues the `cwd` whenever
+  the session is retargeted, and each shell call may name a `workdir` of its
+  own, so a rollout started in a workspace that merely holds several
+  repositories still says which one each turn was about. Both are collected as
+  directory hints; turning a directory into a project is `projects.py`'s job.
 - **Usage arrives as running totals.** `event_msg`/`token_count` reports
   `last_token_usage` (this turn) alongside `total_token_usage` (the session so
   far). The per-turn value is used, guarded by the running total actually having
@@ -35,7 +40,8 @@ import re
 from . import claude
 
 NAME = 'codex'
-PARSE_VERSION = 1
+# 2 = every event carries the directories it worked in.
+PARSE_VERSION = 2
 DEFAULT_ROOT = os.path.expanduser(os.environ.get('CODEX_HOME') or '~/.codex')
 
 # Model when no turn_context named one (very early rollouts).
@@ -72,6 +78,27 @@ INJECTED_PREFIXES = (
     '<INSTRUCTIONS',
 )
 _TAG = re.compile(r'^<([A-Za-z][A-Za-z0-9_.-]*)[^>]*>')
+
+# A shell call names its directory as a `workdir` argument -- as JSON for the
+# older `function_call` form, embedded in a snippet of JavaScript for the newer
+# `custom_tool_call` one, which is why this reads the raw text either way. A
+# `cd` inside the command itself is the same statement of intent.
+_WORKDIR = re.compile(r'"workdir"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_CD = re.compile(r'''\\?"?\bcd\s+(?:-[\w-]+\s+)*(/[^\s"'\\;|&)]+)''')
+
+
+def call_dir(text):
+    """The directory a shell call worked in, if it named one."""
+    if not isinstance(text, str):
+        return None
+    hits = list(_WORKDIR.finditer(text)) or list(_CD.finditer(text))
+    if not hits:
+        return None
+    raw = hits[-1].group(1)
+    try:
+        return json.loads('"%s"' % raw)
+    except ValueError:
+        return raw
 
 
 def _is_injected(text):
@@ -166,12 +193,23 @@ def iter_sessions(root, root_dir, prefix):
 
 def parse(path, is_subagent=False):
     """Parse one rollout into compact, JSON-cacheable records."""
-    events, usage = [], []
+    events, usage, dirs = [], [], []
+    seen_dirs = {}
+    cwd = None            # the directory the session is currently pointed at
     candidates = []       # (event index, channel, ts, text) hand-typed candidates
     model = FALLBACK_MODEL
     seen_model = False    # turns recorded before the first turn_context get its model
     prev_total = None
     turn = 0
+
+    def dir_idx(d):
+        """Intern a directory into `dirs`; -1 when there is none."""
+        if not isinstance(d, str) or not d:
+            return -1
+        if d not in seen_dirs:
+            seen_dirs[d] = len(dirs)
+            dirs.append(d)
+        return seen_dirs[d]
 
     with open(path, errors='replace') as f:
         for line in f:
@@ -184,6 +222,18 @@ def parse(path, is_subagent=False):
                 continue
             typ, payload = ev.get('type'), ev.get('payload') or {}
             ptype = payload.get('type')
+
+            if typ in ('session_meta', 'turn_context'):
+                roots = payload.get('workspace_roots') or []
+                for d in [payload.get('cwd'), *roots]:
+                    if isinstance(d, str) and d:
+                        cwd = d
+                        break
+            ref = None
+            if ptype == 'custom_tool_call':
+                ref = call_dir(payload.get('input'))
+            elif ptype == 'function_call':
+                ref = call_dir(payload.get('arguments'))
 
             if typ == 'turn_context' and payload.get('model'):
                 model = payload['model']
@@ -200,7 +250,7 @@ def parse(path, is_subagent=False):
 
             if text is not None:
                 candidates.append((len(events), channel, ts, text))
-            events.append([ts, False, None])
+            events.append([ts, False, None, dir_idx(cwd), dir_idx(ref)])
 
             if typ == 'event_msg' and ptype == 'token_count':
                 info = payload.get('info') or {}
@@ -237,4 +287,4 @@ def parse(path, is_subagent=False):
         seen.add((ts, text))
         events[i][1], events[i][2] = True, text
 
-    return {'events': events, 'usage': usage}
+    return {'events': events, 'usage': usage, 'dirs': dirs}

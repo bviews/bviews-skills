@@ -70,18 +70,34 @@ A hit count of zero means it never entered your sessions.
 
 ## Never file work under the wrong project
 
-Hours are attributed by the directory a session ran in. Summaries follow the same
-rule, or the report contradicts itself: one project carries text about work it
-has no hours for, while the project that does the work shows hours with nothing
-written under them.
+Hours are attributed by the repository a session worked in — read out of the
+transcript, not guessed from the directory the session was started in, so a
+workspace that merely holds several repositories is split between them instead of
+collapsing into one "root" row. Summaries follow the same rule, or the report
+contradicts itself: one project carries text about work it has no hours for,
+while the project that does the work shows hours with nothing written under them.
 
 - **Every project with hours that day gets an entry.** `days[<date>]` in the
   `--json` payload is the checklist — not the projects that happen to be
   interesting, all of them.
-- **Cross-repository work stays with the driving project.** A session in project
-  A that opens an issue and ships a PR in repository B is A's delivery: write it
-  under A and reference B's issue/PR. Do not move it under B. B gets an entry
-  only for what B's own sessions did.
+- **A `<workspace> root` row is real.** It is the work that pointed at no
+  repository — a session in the workspace root itself. Do not reassign it to
+  whichever repository looks plausible; write its summary under the root, or
+  leave it empty.
+- **Work done in a repository outside the workspace is not counted at all**, so
+  it gets no summary here either. When hours disappear from a day you already
+  wrote up, that is usually why: check `outside_hours`, then move the sentences
+  that described the outside work out of this workspace's store rather than
+  reattaching them to a project that did not do them.
+- **Follow the numbers, not the session.** Hours go where the work happened, so
+  a session opened in A that spent the afternoon editing B shows hours under B —
+  and B needs the summary. Check `days[<date>]` rather than assuming the project
+  you remember driving from.
+- **Shipping into another repository is not working in it.** A session in A that
+  opens an issue and lands a PR in repository B, without touching B's checkout,
+  is A's delivery: write it under A and reference B's issue/PR. The hours agree,
+  because reading and `git -C` leave no trace — only an edit or a `cd` moves
+  them.
 - The reverse mistake is the same one: reading an issue from another repository
   as background does not make it that day's delivery, in either project.
 

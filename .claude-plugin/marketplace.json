@@ -10,11 +10,12 @@
   "plugins": [
     {
       "name": "dev-hours",
-      "description": "Measure development hours and token cost from Claude Code session transcripts, and produce client-ready timesheets",
+      "description": "Measure development hours and token cost from Claude Code and Codex session transcripts, log the work no agent saw, and produce client-ready timesheets",
       "source": "./",
       "strict": true,
       "skills": [
-        "./skills/dev-hours"
+        "./skills/dev-hours",
+        "./skills/log-hours"
       ]
     }
   ]

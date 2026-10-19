@@ -9,6 +9,7 @@ without publishing anyone's real transcripts.
 import json
 import os
 import random
+import re
 import sys
 from datetime import date, timedelta
 
@@ -37,6 +38,26 @@ DELIVERIES = {
     ],
 }
 MODELS = ['gpt-5.6-sol', 'claude-sonnet-5']
+
+SLOT_MERGE_GAP = 15   # minutes, matching the default threshold
+
+
+def merge_slots(*groups):
+    """Agent and user blocks merged into the working blocks of the day."""
+    def minutes(s):
+        h, m = s.split(':')
+        return int(h) * 60 + int(m)
+
+    ivs = sorted((minutes(a), minutes(b)) for g in groups for a, b in
+                 (re.match(r'(\d\d:\d\d)~(\d\d:\d\d)', s).groups() for s in g))
+    out = []
+    for s, e in ivs:
+        if out and s - out[-1][1] <= SLOT_MERGE_GAP:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return ['%02d:%02d~%02d:%02d' % (s // 60, s % 60, e // 60, e % 60) for s, e in out]
+
 
 # The Chinese sample is the same data with the client-facing text swapped.
 ZH_PROJECTS = {'storefront': '商城前台', 'billing-api': '计费服务', 'ops-dashboard': '运营后台'}
@@ -96,6 +117,8 @@ def main():
                 'user_slots': [f'{start_h:02d}:0{rng.randint(0,5)}~{start_h:02d}:4{rng.randint(0,5)}',
                                f'{start_h+4:02d}:1{rng.randint(0,5)}~{start_h+4:02d}:5{rng.randint(0,5)}'],
             }
+            days[key][p]['work_slots'] = merge_slots(days[key][p]['agent_slots'],
+                                                     days[key][p]['user_slots'])
             summaries[key][p] = {
                 's': rng.choice(DELIVERIES[p]),
                 'refs': [[f'#{rng.randint(100, 400)}', 'https://github.com/example/repo/pull/1']],

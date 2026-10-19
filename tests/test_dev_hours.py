@@ -34,17 +34,30 @@ def ts(**kw):
     return (DAY + timedelta(**kw)).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def human(t, text):
-    return {'type': 'user', 'timestamp': t, 'promptSource': 'user',
-            'message': {'content': text}}
+def _at(ev, cwd):
+    """Claude Code stamps every event with the directory it happened in."""
+    if cwd:
+        ev['cwd'] = cwd
+    return ev
 
 
-def agent(t, out=100, model='claude-sonnet-5', rid=None):
-    return {'type': 'assistant', 'timestamp': t, 'requestId': rid or f'req-{t}',
-            'message': {'model': model,
-                        'usage': {'input_tokens': 10, 'output_tokens': out,
-                                  'cache_read_input_tokens': 1000,
-                                  'cache_creation': {'ephemeral_5m_input_tokens': 500}}}}
+def human(t, text, cwd=None):
+    return _at({'type': 'user', 'timestamp': t, 'promptSource': 'user',
+                'message': {'content': text}}, cwd)
+
+
+def agent(t, out=100, model='claude-sonnet-5', rid=None, cwd=None):
+    return _at({'type': 'assistant', 'timestamp': t, 'requestId': rid or f'req-{t}',
+                'message': {'model': model,
+                            'usage': {'input_tokens': 10, 'output_tokens': out,
+                                      'cache_read_input_tokens': 1000,
+                                      'cache_creation': {'ephemeral_5m_input_tokens': 500}}}}, cwd)
+
+
+def tool(t, name, inp, cwd=None):
+    """An assistant event that calls one tool."""
+    return _at({'type': 'assistant', 'timestamp': t, 'requestId': f'tool-{t}',
+                'message': {'content': [{'type': 'tool_use', 'name': name, 'input': inp}]}}, cwd)
 
 
 # ---- Codex rollout records ----
@@ -150,6 +163,15 @@ class Fixture(unittest.TestCase):
             env={**os.environ, 'DEV_HOURS_CONFIG': os.path.join(self.tmp.name, 'none.json'),
                  'DEV_HOURS_NO_PRICING': '1'})
         return json.loads(out.stdout)
+
+    def run_cli_quiet(self, *extra):
+        """The same run without --json, for the flags that write a file."""
+        subprocess.run(
+            [sys.executable, CLI, '--root', self.projects, '--codex-root', self.codex,
+             '--root-dir', self.workspace, '--data-dir', self.data, *extra],
+            capture_output=True, text=True, check=True,
+            env={**os.environ, 'DEV_HOURS_CONFIG': os.path.join(self.tmp.name, 'none.json'),
+                 'DEV_HOURS_NO_PRICING': '1'})
 
     def run_cli_priced(self, *extra):
         """The same run, but with pricing left on and pinned offline.
@@ -888,6 +910,388 @@ class CodexTokenGuardTest(Fixture):
         self.assertEqual(models['gpt-5.4']['output'], 100)
 
 
+class SubProjectTest(Fixture):
+    """A session directory is not a project; the repositories it worked in are."""
+
+    def repo(self, *parts):
+        """A directory under the workspace that looks like a git checkout."""
+        path = os.path.join(self.workspace, *parts)
+        os.makedirs(os.path.join(path, '.git'), exist_ok=True)
+        return path
+
+    def test_a_root_session_is_split_across_the_repositories_it_worked_in(self):
+        api, web = self.repo('api'), self.repo('web')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'fix both repos'),
+            agent(ts(minutes=2), cwd=api),
+            agent(ts(minutes=4), cwd=api),
+            human(ts(minutes=6), 'now the frontend', cwd=api),
+            agent(ts(minutes=8), cwd=web),
+            agent(ts(minutes=10), cwd=web),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api', 'web'])
+        self.assertAlmostEqual(day['api']['agent_hours'], 4 / 60, places=2)
+        self.assertAlmostEqual(day['web']['agent_hours'], 4 / 60, places=2)
+        # the tokens follow the work, not the session directory
+        self.assertEqual(day['api']['models']['claude-sonnet-5']['requests'], 2)
+        self.assertEqual(day['web']['models']['claude-sonnet-5']['requests'], 2)
+
+    def test_the_prompt_that_opens_a_session_belongs_to_what_came_next(self):
+        api = self.repo('api')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'fix the api'),          # typed before anything named a directory
+            agent(ts(minutes=2), cwd=api),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api'])
+        self.assertAlmostEqual(day['api']['user_hours'], 3 / 60, places=2)
+
+    def test_work_that_points_at_no_repository_stays_at_the_root(self):
+        os.makedirs(os.path.join(self.workspace, 'notes'))   # a plain directory
+        self.session('', 'root.jsonl', [
+            human(ts(), 'take notes'),
+            agent(ts(minutes=2), cwd=os.path.join(self.workspace, 'notes')),
+            agent(ts(minutes=4), cwd=self.workspace),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['(root)'])
+
+    def test_the_file_an_edit_wrote_names_the_repository(self):
+        api = self.repo('api')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'patch it'),
+            # never cd-ed: the session stayed at the root and used absolute paths
+            tool(ts(minutes=2), 'Edit', {'file_path': os.path.join(api, 'main.py')},
+                 cwd=self.workspace),
+            agent(ts(minutes=4), cwd=self.workspace),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_a_shell_command_that_cds_names_the_repository(self):
+        api = self.repo('api')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'run the tests'),
+            tool(ts(minutes=2), 'Bash', {'command': f'cd {api} && pytest'},
+                 cwd=self.workspace),
+            agent(ts(minutes=4), cwd=self.workspace),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_reading_a_file_in_another_repository_does_not_move_the_hours(self):
+        api = self.repo('api')
+        web = self.repo('web')
+        self.session('api', 'a.jsonl', [       # a session already filed under api
+            human(ts(), 'copy the pattern from web'),
+            # a read leaves no trace: the shell never moved, nothing was written
+            tool(ts(minutes=2), 'Read', {'file_path': os.path.join(web, 'app.js')}, cwd=api),
+            agent(ts(minutes=4), cwd=api),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_moving_into_a_sibling_repository_moves_the_hours(self):
+        """Where the work happened beats where the session was started."""
+        api = self.repo('api')
+        web = self.repo('web')
+        self.session('api', 'a.jsonl', [       # a session filed under api ...
+            human(ts(), 'now fix web'),
+            agent(ts(minutes=2), cwd=api),
+            agent(ts(minutes=4), cwd=api),
+            # ... that spends the rest of the afternoon in the repo next door
+            agent(ts(minutes=6), cwd=web),
+            agent(ts(minutes=8), cwd=web),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api', 'web'])
+        self.assertAlmostEqual(day['api']['agent_hours'], 4 / 60, places=2)
+        self.assertAlmostEqual(day['web']['agent_hours'], 4 / 60, places=2)
+
+    def test_a_write_outranks_the_shell_it_was_issued_from(self):
+        """The shell stays put while `cd x && make` works somewhere else."""
+        api = self.repo('api')
+        web = self.repo('web')
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'now do web'),
+            agent(ts(minutes=2), cwd=api),
+            # the shell never leaves api, but the work plainly happens in web
+            tool(ts(minutes=4), 'Edit', {'file_path': os.path.join(web, 'app.js')}, cwd=api),
+            tool(ts(minutes=6), 'Bash', {'command': f'cd {web} && npm test'}, cwd=api),
+            agent(ts(minutes=8), cwd=api),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api', 'web'])
+        self.assertAlmostEqual(day['api']['agent_hours'], 4 / 60, places=2)
+        self.assertAlmostEqual(day['web']['agent_hours'], 4 / 60, places=2)
+
+    def test_git_C_elsewhere_is_reading_not_working(self):
+        api = self.repo('api')
+        web = self.repo('web')
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'check what web is on'),
+            agent(ts(minutes=2), cwd=api),
+            tool(ts(minutes=4), 'Bash', {'command': f'git -C {web} log --oneline -5'}, cwd=api),
+            agent(ts(minutes=6), cwd=api),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_a_pruned_worktree_still_names_its_repository(self):
+        """The worktree is gone; the name still says whose it was."""
+        api = self.repo('api')
+        for gone in ('api.worktrees/issue-4', 'api-wt-issue-9'):
+            self.session('', gone.replace('/', '-') + '.jsonl', [
+                human(ts(), 'ship issue ' + gone),
+                agent(ts(minutes=2), cwd=os.path.join(self.workspace, gone)),
+                agent(ts(minutes=4), cwd=os.path.join(self.workspace, gone, 'src')),
+            ])
+        self.assertFalse(os.path.exists(os.path.join(self.workspace, 'api-wt-issue-9')))
+        self.assertTrue(os.path.isdir(api))
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_a_name_matching_no_repository_is_still_nothing(self):
+        self.repo('api')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'poke around'),
+            agent(ts(minutes=2), cwd=os.path.join(self.workspace, 'scratch-notes')),
+            agent(ts(minutes=4), cwd=os.path.join(self.workspace, 'scratch-notes')),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['(root)'])
+
+    def test_a_worktree_parked_inside_a_repository_is_that_repository(self):
+        api = self.repo('api')
+        wt = self.repo('api', '.claude', 'worktrees', 'feature-x')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'ship the feature'),
+            agent(ts(minutes=2), cwd=wt),
+            agent(ts(minutes=4), cwd=api),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_a_rollout_started_below_a_repository_rolls_up_to_it(self):
+        api = self.repo('api')
+        server = os.path.join(api, 'server')
+        os.makedirs(server)
+        self.rollout('rollout-a.jsonl', [
+            cx_meta(ts(), server),
+            cx_user_event(ts(), 'inside the server'),
+            cx_tokens(ts(minutes=2), 1110),
+        ])
+        self.assertEqual(sorted(self.run_cli()['days']['2026-03-02']), ['api'])
+
+    def test_a_root_rollout_follows_the_directory_it_is_retargeted_to(self):
+        api, web = self.repo('api'), self.repo('web')
+        self.rollout('rollout-a.jsonl', [
+            cx_meta(ts(), self.workspace),
+            cx_turn(ts(), api),
+            cx_user_event(ts(), 'the api first'),
+            cx_tokens(ts(minutes=2), 1110),
+            cx_turn(ts(minutes=4), web),
+            cx_tokens(ts(minutes=6), 2220),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api', 'web'])
+        self.assertEqual(day['api']['models']['gpt-5.4']['requests'], 1)
+        self.assertEqual(day['web']['models']['gpt-5.4']['requests'], 1)
+
+    def test_a_rollout_retargeted_from_one_repository_to_another_follows(self):
+        api, web = self.repo('api'), self.repo('web')
+        self.rollout('rollout-a.jsonl', [       # started in api, retargeted to web
+            cx_meta(ts(), api),
+            cx_turn(ts(), api),
+            cx_user_event(ts(), 'the api first'),
+            cx_tokens(ts(minutes=2), 1110),
+            cx_turn(ts(minutes=4), web),
+            cx_tokens(ts(minutes=6), 2220),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api', 'web'])
+        self.assertEqual(day['api']['models']['gpt-5.4']['requests'], 1)
+        self.assertEqual(day['web']['models']['gpt-5.4']['requests'], 1)
+
+    def outside_repo(self, name):
+        """A repository next to the workspace, not inside it."""
+        path = os.path.join(self.tmp.name, name)
+        os.makedirs(os.path.join(path, '.git'), exist_ok=True)
+        return path
+
+    def test_work_in_a_repository_outside_the_workspace_is_not_counted(self):
+        api = self.repo('api')
+        other = self.outside_repo('SomeoneElse')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'fix the api'),
+            agent(ts(minutes=2), cwd=api),
+            agent(ts(minutes=4), cwd=api),
+            # the same session walks off into a repository of its own
+            tool(ts(minutes=6), 'Bash', {'command': 'cd %s && make' % other},
+                 cwd=self.workspace),
+            human(ts(minutes=8), 'and now the other project', cwd=self.workspace),
+            agent(ts(minutes=10), cwd=self.workspace),
+        ])
+        d = self.run_cli()
+        day = d['days']['2026-03-02']
+        self.assertEqual(sorted(day), ['api'])            # nothing under (root)
+        self.assertAlmostEqual(day['api']['agent_hours'], 4 / 60, places=2)
+        self.assertAlmostEqual(day['api']['user_hours'], 3 / 60, places=2)
+        # 2 + 2 min of agent time out there, plus the 8 min message that drove it
+        self.assertAlmostEqual(d['outside_hours'], 12 / 60, places=2)
+        self.assertEqual(d['outside_messages'], 1)
+        # the tokens of the excluded stretch go with it
+        self.assertEqual(day['api']['models']['claude-sonnet-5']['requests'], 2)
+        self.assertEqual(day['api'].get('prompts'), ['fix the api'])
+
+    def test_the_excluded_time_still_anchors_the_next_message(self):
+        """Dropping an hour must not hand its gap to the next project."""
+        api = self.repo('api')
+        other = self.outside_repo('SomeoneElse')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'work on the other project'),
+            tool(ts(minutes=1), 'Bash', {'command': 'cd %s && make' % other},
+                 cwd=self.workspace),
+            agent(ts(minutes=2), cwd=other),
+            human(ts(minutes=8), 'back to the api', cwd=api),
+            agent(ts(minutes=9), cwd=api),
+        ])
+        day = self.run_cli()['days']['2026-03-02']
+        # The dropped message still sits on the timeline, so this one is
+        # credited the 8 minutes since it -- not the 3 min away credit it would
+        # get as the first message of the day.
+        self.assertAlmostEqual(day['api']['user_hours'], 8 / 60, places=2)
+
+    def test_scratch_and_agent_state_are_not_another_project(self):
+        api = self.repo('api')
+        scratch = os.path.join(tempfile.gettempdir(), 'dev-hours-scratch-check')
+        os.makedirs(scratch, exist_ok=True)
+        self.addCleanup(shutil.rmtree, scratch, True)
+        self.session('', 'root.jsonl', [
+            human(ts(), 'write it up'),
+            agent(ts(minutes=2), cwd=api),
+            tool(ts(minutes=4), 'Write', {'file_path': os.path.join(scratch, 'notes.md')},
+                 cwd=api),
+            agent(ts(minutes=6), cwd=api),
+        ])
+        d = self.run_cli()
+        self.assertEqual(sorted(d['days']['2026-03-02']), ['api'])
+        self.assertEqual(d['outside_hours'], 0)
+
+    def test_outside_work_can_be_kept(self):
+        api = self.repo('api')
+        other = self.outside_repo('SomeoneElse')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'fix the api'),
+            agent(ts(minutes=2), cwd=api),
+            tool(ts(minutes=4), 'Bash', {'command': 'cd %s && make' % other},
+                 cwd=self.workspace),
+            agent(ts(minutes=6), cwd=self.workspace),
+        ])
+        dropped = self.run_cli()
+        kept = self.run_cli('--keep-outside-work')
+        # Kept, the excursion has no project of its own: it carries on under
+        # whatever was being worked on, which is what happens without any of
+        # this. Dropped, those two minutes are gone from the workspace.
+        self.assertEqual(sorted(kept['days']['2026-03-02']), ['api'])
+        self.assertAlmostEqual(kept['days']['2026-03-02']['api']['agent_hours'], 6 / 60, places=2)
+        self.assertEqual(kept['outside_hours'], 0)
+        self.assertAlmostEqual(dropped['days']['2026-03-02']['api']['agent_hours'], 2 / 60, places=2)
+        self.assertAlmostEqual(dropped['outside_hours'], 4 / 60, places=2)
+
+    def test_the_detection_can_be_switched_off(self):
+        api = self.repo('api')
+        self.session('', 'root.jsonl', [
+            human(ts(), 'fix the api'),
+            agent(ts(minutes=2), cwd=api),
+        ])
+        self.assertEqual(sorted(self.run_cli('--no-subprojects')['days']['2026-03-02']),
+                         ['(root)'])
+
+
+class DailySheetTest(Fixture):
+    """The Daily sheet is a timesheet: one line per day, projects merged."""
+
+    def test_one_row_per_day_with_the_day_s_own_hours(self):
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.skipTest('openpyxl not installed')
+        # two projects worked in the same stretch of the same day
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'the api'),
+            agent(ts(minutes=2)),
+            agent(ts(minutes=10)),
+        ])
+        self.session('web', 'b.jsonl', [
+            agent(ts(minutes=4), rid='w1'),
+            agent(ts(minutes=12), rid='w2'),
+        ])
+        out = os.path.join(self.tmp.name, 'hours.xlsx')
+        payload = self.run_cli()
+        self.run_cli_quiet('--xlsx', out)
+        rows = list(load_workbook(out)['每日明细'].iter_rows(values_only=True))
+        self.assertEqual(len(rows), 2)                  # header + the one day
+        date, _, projects, total, _, blocks = rows[1][:6]
+        self.assertEqual(date, '2026-03-02')
+        self.assertEqual(projects, 'api、web')
+        # the day's billable hours, which merge the two projects' overlap
+        self.assertEqual(total, payload['day_total_hours']['2026-03-02'])
+        self.assertLess(total, sum(v['total_hours']
+                                   for v in payload['days']['2026-03-02'].values()))
+        # and one span of blocks, not one per project
+        self.assertEqual(blocks, ' '.join(payload['day_work_slots']['2026-03-02']))
+
+
+class WeekLabelTest(unittest.TestCase):
+    """A week row must not claim days the report never looked at."""
+
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+
+    def test_a_week_is_clipped_to_the_reported_range(self):
+        from i18n import week_span
+        # A report for August opens mid-week: the row covers two of its days
+        self.assertEqual(week_span('2026-07-27', '2026-08-01', '2026-08-31'),
+                         '2026-08-01 ~ 08-02')
+        # and closes mid-week too, on a single day
+        self.assertEqual(week_span('2026-08-31', '2026-08-01', '2026-08-31'), '2026-08-31')
+        # a week wholly inside the range keeps its full span
+        self.assertEqual(week_span('2026-08-03', '2026-08-01', '2026-08-31'),
+                         '2026-08-03 ~ 08-09')
+
+    def test_without_a_range_the_data_clips_it(self):
+        from i18n import week_span
+        self.assertEqual(week_span('2026-07-13', '2026-07-15', '2026-09-01'),
+                         '2026-07-15 ~ 07-19')
+        self.assertEqual(week_span('2026-08-31', None, None), '2026-08-31 ~ 09-06')
+
+    def test_the_workbook_labels_the_first_week_by_what_it_covers(self):
+        try:
+            from export_xlsx import write_workbook
+            from openpyxl import load_workbook
+        except SystemExit:
+            self.skipTest('openpyxl not installed')
+        payload = json.loads(json.dumps(ExportTest.payload))
+        # a report that stops on the Wednesday of that week
+        payload.update({'since': '2026-03-01', 'until': '2026-03-04'})
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'hours.xlsx')
+            write_workbook(payload, {}, out)
+            flat = [c for row in load_workbook(out)['Summary'].iter_rows(values_only=True)
+                    for c in row if isinstance(c, str)]
+        self.assertIn('2026-03-02 ~ 03-04', flat)
+        self.assertNotIn('2026-03-02 ~ 03-08', flat)   # would claim four unmeasured days
+
+
+class WorkingBlocksTest(Fixture):
+    """The blocks a client reads: the agent's and the user's, merged."""
+
+    def test_the_working_blocks_merge_the_agent_and_the_user(self):
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'build the thing'),
+            agent(ts(minutes=2)),
+            agent(ts(minutes=4)),
+        ])
+        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(day['agent_slots'], ['09:00~09:04'])
+        self.assertEqual(day['user_slots'], ['08:57~09:00'])
+        self.assertEqual(day['work_slots'], ['08:57~09:04'])
+
+
 class ParseVersionTest(Fixture):
     """A cached record from an older parser is recomputed, not trusted."""
 
@@ -917,7 +1321,7 @@ class ParseVersionTest(Fixture):
         self.assertEqual(second['agent_hours'], first['agent_hours'])
         with open(self.cache_path()) as f:
             written = json.load(f)[key]
-        self.assertEqual(written['v'], 1)                              # written back
+        self.assertEqual(written['v'], parse_versions()['codex'])      # written back
         self.assertEqual([r[4] for r in written['data']['usage']], [100, 100])
 
 
@@ -975,23 +1379,36 @@ class ExportTest(unittest.TestCase):
                    'thresholds': {'agent_gap_max': 600, 'user_gap_max': 900}},
         'day_agent_dedup_hours': {'2026-03-02': 1.0},
         'day_total_hours': {'2026-03-02': 1.5},
+        'day_work_slots': {'2026-03-02': ['08:55~10:12', '13:00~13:30']},
         'total_hours': 1.5,
-        'days': {'2026-03-02': {'api': {
-            'models': {
-                'claude-sonnet-5': {'requests': 3, 'input': 10, 'output': 100,
-                                     'cache_write_5m': 5, 'cache_write_1h': 0,
-                                     'cache_read': 20, 'cost_usd': 1.23},
-                'gpt-5.6-sol': {'requests': 2, 'input': 12, 'output': 80,
-                                'cache_write_5m': 0, 'cache_write_1h': 0,
-                                'cache_read': 40, 'cost_usd': 0.77},
+        'days': {'2026-03-02': {
+            'api': {
+                'models': {
+                    'claude-sonnet-5': {'requests': 3, 'input': 10, 'output': 100,
+                                        'cache_write_5m': 5, 'cache_write_1h': 0,
+                                        'cache_read': 20, 'cost_usd': 1.23},
+                    'gpt-5.6-sol': {'requests': 2, 'input': 12, 'output': 80,
+                                    'cache_write_5m': 0, 'cache_write_1h': 0,
+                                    'cache_read': 40, 'cost_usd': 0.77},
+                },
+                'cost_usd': 2.0, 'agent_hours': 1.2, 'agent_hours_dedup': 1.0,
+                'user_hours': 0.8, 'total_hours': 1.5,
+                'agent_slots': ['09:00~10:12'], 'user_slots': ['08:55~09:40'],
+                'work_slots': ['08:55~10:12'],
             },
-            'cost_usd': 2.0, 'agent_hours': 1.2, 'agent_hours_dedup': 1.0,
-            'user_hours': 0.8, 'total_hours': 1.5,
-            'agent_slots': ['09:00~10:12'], 'user_slots': ['08:55~09:40'],
-        }}},
+            'web': {
+                'models': {}, 'cost_usd': 0.5, 'agent_hours': 0.4,
+                'agent_hours_dedup': 0.4, 'user_hours': 0.2, 'total_hours': 0.5,
+                'agent_slots': ['13:00~13:24'], 'user_slots': ['13:06~13:30'],
+                'work_slots': ['13:00~13:30'],
+            },
+        }},
     }
-    summaries = {'2026-03-02': {'api': {'s': 'Shipped the billing endpoint.',
-                                        'refs': [['#12', 'https://example.com/pull/12']]}}}
+    summaries = {'2026-03-02': {
+        'api': {'s': 'Shipped the billing endpoint.',
+                'refs': [['#12', 'https://example.com/pull/12']]},
+        'web': {'s': 'Cart keeps its contents on a declined payment.', 'refs': []},
+    }}
 
     def test_html(self):
         sys.path.insert(0, SCRIPTS)
@@ -1021,12 +1438,309 @@ class ExportTest(unittest.TestCase):
             self.assertIn('Claude Code', flat_summary)
             self.assertIn('Codex', flat_summary)
             daily = [[c for c in row] for row in wb['Daily'].iter_rows(values_only=True)]
+            self.assertEqual(len(daily), 2)                    # header + one day
             self.assertEqual(daily[1][0], '2026-03-02')
-            self.assertIn('Shipped the billing endpoint.', daily[1])
+            self.assertEqual(daily[1][2], 'api、web')           # both projects, one row
+            self.assertIn('api: Shipped the billing endpoint.', daily[1][6])
+            self.assertIn('web: Cart keeps its contents on a declined payment.', daily[1][6])
             invoice = wb['Invoice']
             self.assertEqual(invoice['B4'].value, 90)      # rate cell
             self.assertTrue(str(invoice['D8'].value).startswith('='))  # live formula
 
+    def _daily_headers(self, detail):
+        sys.path.insert(0, SCRIPTS)
+        try:
+            from export_xlsx import write_workbook
+            from openpyxl import load_workbook
+        except SystemExit:
+            self.skipTest('openpyxl not installed')
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'hours.xlsx')
+            write_workbook(self.payload, self.summaries, out, detail=detail)
+            wb = load_workbook(out)
+            daily = list(wb['Daily'].iter_rows(values_only=True))
+            return list(daily[0]), list(daily[1])
+
+    def test_xlsx_defaults_to_hours_and_cost(self):
+        headers, row = self._daily_headers(detail=False)
+        self.assertEqual(headers, ['Date', 'Day', 'Project', 'Billable h', 'Cost',
+                                   'Working blocks', 'Delivered', 'References'])
+        self.assertNotIn('Agent sum h', headers)
+        # the day's own billable hours, not 1.5 + 0.5: the two projects share
+        # the clock, so adding their rows would bill the overlap twice
+        self.assertEqual(row[3], 1.5)
+        self.assertEqual(row[4], 2.5)                     # cost does add up
+        self.assertEqual(row[5], '08:55~10:12 13:00~13:30')   # merged across projects
+
+    def test_xlsx_detail_adds_the_breakdown_back(self):
+        headers, row = self._daily_headers(detail=True)
+        self.assertEqual(headers[3:8],
+                         ['Agent sum h', 'Agent dedup h', 'User h', 'Billable h', 'Cost'])
+        self.assertEqual(headers[8], 'Working blocks')    # still one merged column
+        self.assertEqual(row[3], 1.6)                     # 1.2 + 0.4, throughput adds up
+        self.assertEqual(row[4], 1.0)                     # the day's dedup, not 1.0 + 0.4
+        self.assertEqual(row[5], 1.0)                     # 0.8 + 0.2, one human timeline
+
 
 if __name__ == '__main__':
     unittest.main()
+
+
+LOG = os.path.join(SCRIPTS, 'log_hours.py')
+
+
+class ManualTest(Fixture):
+    """Work that touched no agent, logged by hand, counted as user hours."""
+
+    def setUp(self):
+        super().setUp()
+        # log_hours.py files entries under projects the workspace has
+        os.makedirs(os.path.join(self.workspace, 'api', '.git'))
+
+    def run_log(self, *args, ok=True):
+        out = subprocess.run(
+            [sys.executable, LOG, *args, '--root-dir', self.workspace, '--data-dir', self.data,
+             '--lang', 'en'],
+            capture_output=True, text=True,
+            env={**os.environ, 'DEV_HOURS_CONFIG': os.path.join(self.tmp.name, 'none.json')})
+        if ok:
+            self.assertEqual(out.returncode, 0, out.stderr)
+        else:
+            self.assertNotEqual(out.returncode, 0)
+        return out
+
+    def a_session(self):
+        # agent 09:00~09:04, user 08:57~09:00 (away credit before the first message)
+        self.session('api', 'a.jsonl', [
+            human(ts(), 'build the thing'),
+            agent(ts(minutes=2)),
+            agent(ts(minutes=4)),
+        ])
+
+    def test_an_entry_with_a_time_of_day_is_user_hours_like_the_rest(self):
+        self.a_session()
+        self.run_log('add', '--date', '2026-03-02', '--start', '09:00', '--end', '10:00',
+                     '--project', 'api', '--kind', 'design', '--note', 'Settings page',
+                     '--ref', 'api#7=https://example.com/7')
+        d = self.run_cli()
+        day = d['days']['2026-03-02']['api']
+        # the logged hour is the person working, so it lands in the user hours
+        # (08:57~09:00 typing + 09:00~10:00 designing) and in no column of its own
+        self.assertAlmostEqual(day['user_hours'], 63 / 60, places=2)
+        self.assertNotIn('manual_hours', day)
+        self.assertEqual(d['user_hours_unanchored'], 0)
+        # 08:57 ~ 10:00: the logged hour overlaps the agent's four minutes
+        self.assertAlmostEqual(day['total_hours'], 63 / 60, places=2)
+        self.assertAlmostEqual(d['total_hours'], 63 / 60, places=2)
+        self.assertEqual(day['user_slots'], ['08:57~10:00'])
+        self.assertEqual(day['work_slots'], ['08:57~10:00'])
+        self.assertEqual(d['day_work_slots']['2026-03-02'], ['08:57~10:00'])
+        # the notes survive: nothing else records what that hour was
+        [e] = day['manual_entries']
+        self.assertEqual((e['kind'], e['note'], e['slot'], e['hours']),
+                         ('design', 'Settings page', '09:00~10:00', 1.0))
+        self.assertEqual(e['refs'], [['api#7', 'https://example.com/7']])
+        # the agent figure is untouched
+        self.assertAlmostEqual(day['agent_hours'], 4 / 60, places=2)
+
+    def test_an_hour_logged_while_typing_at_an_agent_is_one_hour(self):
+        self.a_session()   # user 08:57~09:00
+        self.run_log('add', '--date', '2026-03-02', '--start', '08:30', '--end', '09:30',
+                     '--project', 'api', '--kind', 'meeting', '--note', 'Standup')
+        d = self.run_cli()
+        day = d['days']['2026-03-02']['api']
+        # 08:30~09:30, not 60 + 3 minutes: user hours are a union, not a sum
+        self.assertAlmostEqual(day['user_hours'], 1.0, places=2)
+        self.assertEqual(day['user_slots'], ['08:30~09:30'])
+
+    def test_a_duration_alone_is_added_on_top_not_merged(self):
+        self.a_session()
+        self.run_log('add', '--date', '2026-03-02', '--minutes', '30',
+                     '--project', 'api', '--kind', 'meeting', '--note', 'Client call')
+        d = self.run_cli()
+        day = d['days']['2026-03-02']['api']
+        self.assertAlmostEqual(day['user_hours'], 3 / 60 + 0.5, places=2)
+        self.assertAlmostEqual(day['total_hours'], 7 / 60 + 0.5, places=2)
+        self.assertAlmostEqual(d['day_total_hours']['2026-03-02'], 7 / 60 + 0.5, places=2)
+        self.assertAlmostEqual(d['user_hours_unanchored'], 0.5, places=2)
+        # it has no place on the clock, so it is in no block either
+        self.assertEqual(day['user_slots'], ['08:57~09:00'])
+        self.assertIsNone(day['manual_entries'][0]['slot'])
+
+    def test_a_day_with_only_logged_work_is_a_day(self):
+        self.run_log('add', '--date', '2026-03-03', '--start', '14:00', '--end', '16:30',
+                     '--project', 'api', '--kind', 'research', '--note', 'Read the spec')
+        d = self.run_cli()
+        self.assertEqual(list(d['days']), ['2026-03-03'])
+        self.assertAlmostEqual(d['days']['2026-03-03']['api']['total_hours'], 2.5, places=2)
+        self.assertAlmostEqual(d['days']['2026-03-03']['api']['user_hours'], 2.5, places=2)
+        self.assertEqual(d['days']['2026-03-03']['api']['agent_hours'], 0)
+
+    def test_the_range_and_no_manual_leave_entries_out(self):
+        self.a_session()
+        self.run_log('add', '--date', '2026-03-03', '--start', '14:00', '--end', '15:00',
+                     '--project', 'api', '--kind', 'ops', '--note', 'Deploy')
+        d = self.run_cli('--since', '2026-03-02', '--until', '2026-03-02')
+        self.assertEqual(list(d['days']), ['2026-03-02'])
+        self.assertEqual(d['days']['2026-03-02']['api']['manual_entries'], [])
+        d = self.run_cli('--no-manual')
+        self.assertEqual(list(d['days']), ['2026-03-02'])
+        self.assertEqual(d['days']['2026-03-02']['api']['manual_entries'], [])
+        self.assertAlmostEqual(d['days']['2026-03-02']['api']['user_hours'], 3 / 60, places=2)
+
+    def test_an_end_before_the_start_is_the_next_morning(self):
+        self.run_log('add', '--date', '2026-03-02', '--start', '23:00', '--end', '01:00',
+                     '--project', 'api', '--kind', 'ops', '--note', 'Night release')
+        d = self.run_cli()
+        # two hours long, filed on the day it ended -- like every other
+        # interval, so the hours and the block stay on the same day
+        self.assertEqual(list(d['days']), ['2026-03-03'])
+        day = d['days']['2026-03-03']['api']
+        self.assertAlmostEqual(day['user_hours'], 2.0, places=2)
+        self.assertAlmostEqual(day['total_hours'], 2.0, places=2)
+        self.assertEqual(day['user_slots'], ['23:00~01:00'])
+
+    def test_log_cli_round_trip(self):
+        out = self.run_log('projects')
+        self.assertEqual(out.stdout.split(), ['(root)', 'api'])
+        # a project the workspace does not have is refused, unless forced
+        out = self.run_log('add', '--date', '2026-03-02', '--minutes', '10', '--project', 'nope',
+                           '--kind', 'other', '--note', 'x', ok=False)
+        self.assertIn("'nope' is not a project", out.stderr)
+        self.run_log('add', '--date', '2026-03-02', '--minutes', '10', '--project', 'nope',
+                     '--kind', 'other', '--note', 'x', '--force')
+        # the checks on the way in
+        self.run_log('add', '--date', '2026-03-02', '--start', '09:00', '--project', 'api',
+                     '--kind', 'design', '--note', 'x', ok=False)          # start without end
+        self.run_log('add', '--date', '2026-03-02', '--project', 'api',
+                     '--kind', 'design', '--note', 'x', ok=False)          # neither
+        self.run_log('add', '--date', '2026-03-02', '--start', '9:00', '--end', '10:00',
+                     '--project', 'api', '--kind', 'design', '--note', 'x', ok=False)  # not HH:MM
+        self.run_log('add', '--date', '2026-03-02', '--minutes', '10', '--project', 'api',
+                     '--kind', 'design', '--note', 'x', '--ref', 'nourl', ok=False)
+        # an overlapping entry on the same project is a warning, not an error
+        self.run_log('add', '--date', '2026-03-02', '--start', '09:00', '--end', '10:00',
+                     '--project', 'api', '--kind', 'design', '--note', 'first')
+        out = self.run_log('add', '--date', '2026-03-02', '--start', '09:30', '--end', '10:30',
+                           '--project', 'api', '--kind', 'meeting', '--note', 'second')
+        self.assertIn('overlaps m-20260302-2', out.stderr)
+        self.assertIn('logged 1.00h on api', out.stdout)
+        out = self.run_log('list', '--project', 'api')
+        ids = [json.loads(line)['id'] for line in out.stdout.splitlines()]
+        self.assertEqual(ids, ['m-20260302-2', 'm-20260302-3'])
+        self.run_log('remove', 'm-20260302-2')
+        self.run_log('remove', 'm-20260302-2', ok=False)
+        out = self.run_log('list')
+        ids = [json.loads(line)['id'] for line in out.stdout.splitlines()]
+        self.assertEqual(ids, ['m-20260302-1', 'm-20260302-3'])
+        # the file is plain JSON lines a person can edit
+        with open(os.path.join(self.data, 'AcmeTeam', 'manual.jsonl')) as f:
+            self.assertEqual(len(f.read().strip().splitlines()), 2)
+
+    def test_a_malformed_line_stops_the_run_and_says_where(self):
+        path = os.path.join(self.data, 'AcmeTeam', 'manual.jsonl')
+        os.makedirs(os.path.dirname(path))
+        with open(path, 'w') as f:
+            f.write(json.dumps({'id': 'm-1', 'date': '2026-03-02', 'minutes': 10,
+                                'project': 'api', 'kind': 'nap', 'note': 'x'}) + '\n')
+        out = subprocess.run(
+            [sys.executable, CLI, '--json', '--root', self.projects, '--codex-root', self.codex,
+             '--root-dir', self.workspace, '--data-dir', self.data],
+            capture_output=True, text=True,
+            env={**os.environ, 'DEV_HOURS_CONFIG': os.path.join(self.tmp.name, 'none.json'),
+                 'DEV_HOURS_NO_PRICING': '1'})
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('manual.jsonl:1', out.stderr)
+        self.assertIn('nap', out.stderr)
+
+    def test_the_reports_keep_the_notes_without_a_column_of_their_own(self):
+        self.a_session()
+        self.run_log('add', '--date', '2026-03-02', '--start', '09:00', '--end', '10:00',
+                     '--project', 'api', '--kind', 'design', '--note', 'Settings page')
+        html_path = os.path.join(self.tmp.name, 'r.html')
+        self.run_cli_quiet('--html', html_path, '--lang', 'en')
+        with open(html_path) as f:
+            page = f.read()
+        # what the time was is printed; how it was recorded is not a category
+        self.assertIn('Settings page', page)
+        self.assertNotIn('Logged hours', page)
+        self.assertNotIn('Logged h<', page)
+        self.assertNotIn('tl-seg manual', page)   # no lane of its own
+        self.assertNotIn('seg manual', page)      # no bar segment of its own
+        self.assertNotIn('U logged', page)
+        # the hour is inside the user hours, timeline and all
+        self.assertIn('title="08:57~10:00"', page)
+        self.assertIn('User hours 1.1h', page)
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.skipTest('openpyxl not installed')
+        for detail in (False, True):
+            xlsx = os.path.join(self.tmp.name, f'h{int(detail)}.xlsx')
+            self.run_cli_quiet('--xlsx', xlsx, '--lang', 'en', *(['--xlsx-detail'] if detail else []))
+            wb = load_workbook(xlsx)
+            daily = wb['Daily']
+            heads = [c.value for c in daily[1]]
+            self.assertNotIn('Logged h', heads)
+            row = [c.value for c in daily[2]]
+            # billable is the union either way; no summary written, so the
+            # logged note stands in for the delivery text
+            self.assertAlmostEqual(row[heads.index('Billable h')], 1.05, places=2)
+            if detail:
+                self.assertAlmostEqual(row[heads.index('User h')], 1.05, places=2)
+            self.assertEqual(row[heads.index('Delivered')], 'design: Settings page')
+            inv = wb['Invoice']
+            self.assertNotIn('logged', inv['B3'].value)
+
+    def test_a_workspace_without_logged_work_reads_as_before(self):
+        self.a_session()
+        d = self.run_cli()
+        day = d['days']['2026-03-02']['api']
+        self.assertEqual(day['manual_entries'], [])
+        self.assertAlmostEqual(day['user_hours'], 3 / 60, places=2)
+        html_path = os.path.join(self.tmp.name, 'r.html')
+        self.run_cli_quiet('--html', html_path, '--lang', 'en')
+        with open(html_path) as f:
+            page = f.read()
+        self.assertNotIn('Logged hours', page)
+        self.assertNotIn('U logged', page)
+
+
+class SinceLastTest(Fixture):
+    """`--since last` continues from the summaries already written."""
+
+    def two_days(self):
+        self.session('api', 'a.jsonl', [human(ts(), 'day one'), agent(ts(minutes=2))])
+        self.session('api', 'b.jsonl', [human(ts(days=1), 'day two'), agent(ts(days=1, minutes=2))])
+        self.session('api', 'c.jsonl', [human(ts(days=2), 'day three'), agent(ts(days=2, minutes=2))])
+
+    def summaries(self, days):
+        path = os.path.join(self.data, 'AcmeTeam', 'summaries.json')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            json.dump({d: {'api': {'s': 'done', 'refs': []}} for d in days}, f)
+
+    def test_continues_from_the_last_summarised_day_inclusive(self):
+        self.two_days()
+        self.summaries(['2026-03-02', '2026-03-03'])
+        d = self.run_cli('--since', 'last')
+        self.assertEqual(sorted(d['days']), ['2026-03-03', '2026-03-04'])
+        self.assertEqual(d['since'], '2026-03-03')
+
+    def test_no_summaries_means_a_full_run(self):
+        self.two_days()
+        d = self.run_cli('--since', 'last')
+        self.assertEqual(sorted(d['days']), ['2026-03-02', '2026-03-03', '2026-03-04'])
+        self.assertIsNone(d['since'])
+
+    def test_a_day_with_an_empty_entry_does_not_count_as_written(self):
+        self.two_days()
+        self.summaries(['2026-03-02'])
+        path = os.path.join(self.data, 'AcmeTeam', 'summaries.json')
+        with open(path) as f:
+            s = json.load(f)
+        s['2026-03-04'] = {}
+        with open(path, 'w') as f:
+            json.dump(s, f)
+        d = self.run_cli('--since', 'last')
+        self.assertEqual(d['since'], '2026-03-02')
