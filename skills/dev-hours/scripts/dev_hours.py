@@ -465,6 +465,14 @@ def main():
                 cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
                              'source': sname, 'project': pname, 'data': data}
                 cache_dirty = True
+            # Keep the owning repository after a worktree and its transcript are pruned.
+            session_dirs = data.get('dirs') or []
+            owner = resolver(session_dirs[0]) if session_dirs else None
+            if owner and owner != OUTSIDE:
+                pname = owner
+                if cache[jf].get('owner_project') != owner:
+                    cache[jf]['owner_project'] = owner
+                    cache_dirty = True
             consume(pname, data)
 
     # Coding agents prune old transcripts. A missing file does not mean the work
@@ -493,7 +501,8 @@ def main():
         archived.append(k)
         # Codex rollout paths carry no project, so every entry written since
         # --source records one; older Claude entries are read off the path.
-        consume(ent.get('project') or claude_src.project_of_path(k, args.root, prefix),
+        consume(ent.get('owner_project') or ent.get('project')
+                or claude_src.project_of_path(k, args.root, prefix),
                 ent['data'])
     if cache_dirty and not args.no_cache:
         tmp = cache_path + '.tmp'

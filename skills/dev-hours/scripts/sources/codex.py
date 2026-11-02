@@ -41,7 +41,8 @@ from . import claude
 
 NAME = 'codex'
 # 2 = every event carries the directories it worked in.
-PARSE_VERSION = 2
+# 4 = reject relative directory hints; decode JSON tool arguments first.
+PARSE_VERSION = 4
 DEFAULT_ROOT = os.path.expanduser(os.environ.get('CODEX_HOME') or '~/.codex')
 
 # Model when no turn_context named one (very early rollouts).
@@ -83,22 +84,32 @@ _TAG = re.compile(r'^<([A-Za-z][A-Za-z0-9_.-]*)[^>]*>')
 # older `function_call` form, embedded in a snippet of JavaScript for the newer
 # `custom_tool_call` one, which is why this reads the raw text either way. A
 # `cd` inside the command itself is the same statement of intent.
-_WORKDIR = re.compile(r'"workdir"\s*:\s*"((?:[^"\\]|\\.)*)"')
-_CD = re.compile(r'''\\?"?\bcd\s+(?:-[\w-]+\s+)*(/[^\s"'\\;|&)]+)''')
+_WORKDIR = re.compile(r'''["']?workdir["']?\s*:\s*(["'])((?:\\.|(?!\1).)*)\1''')
 
 
 def call_dir(text):
     """The directory a shell call worked in, if it named one."""
     if not isinstance(text, str):
         return None
-    hits = list(_WORKDIR.finditer(text)) or list(_CD.finditer(text))
-    if not hits:
-        return None
-    raw = hits[-1].group(1)
     try:
-        return json.loads('"%s"' % raw)
+        args = json.loads(text)
     except ValueError:
-        return raw
+        args = None
+    if isinstance(args, dict):
+        workdir = args.get('workdir')
+        if isinstance(workdir, str) and os.path.isabs(workdir):
+            return workdir
+        return claude.command_dir(args.get('cmd') or args.get('command'))
+    hits = list(_WORKDIR.finditer(text))
+    if not hits:
+        # JSON-encoded commands escape their quotes and newlines.
+        return claude.command_dir(text.replace('\\"', '"').replace('\\n', '\n'))
+    raw = hits[-1].group(2)
+    try:
+        path = json.loads('"%s"' % raw)
+    except ValueError:
+        path = raw
+    return path if os.path.isabs(path) else None
 
 
 def _is_injected(text):
@@ -134,7 +145,7 @@ def project_for(cwd, root_dir, prefix):
     the name is then built from `root_dir` as the caller spelled it, which is
     the spelling `prefix` and the Claude Code directory names use.
     """
-    if not cwd:
+    if not cwd or not os.path.isabs(cwd):
         return None
     root = os.path.abspath(root_dir)
     rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(root))

@@ -91,7 +91,7 @@ class ProjectResolver:
         self._repo_names = None
 
     def __call__(self, dirpath):
-        if not self.enabled or not dirpath:
+        if not self.enabled or not dirpath or not os.path.isabs(dirpath):
             return None
         if dirpath not in self._cache:
             self._cache[dirpath] = self._resolve(dirpath)
@@ -119,7 +119,7 @@ class ProjectResolver:
             if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
                 continue
             if any(os.path.exists(os.path.join(e.path, m)) for m in self.markers):
-                self._repo_names.add(claude.proj_name(claude.prefix_for(e.path), self.prefix))
+                self._repo_names.add(self._repo_project(e.path))
             elif depth > 1:
                 self._collect(e.path, depth - 1)
 
@@ -137,8 +137,28 @@ class ProjectResolver:
         for depth in range(1, len(parts) + 1):
             cand = os.path.join(self.base, *parts[:depth])
             if any(os.path.exists(os.path.join(cand, m)) for m in self.markers):
-                return claude.proj_name(claude.prefix_for(cand), self.prefix)
+                return self._repo_project(cand)
         return self._by_name(os.path.join(self.base, *parts))
+
+    def _repo_project(self, path):
+        """A linked worktree's .git points back to its owning repository."""
+        dotgit = os.path.join(path, '.git')
+        if '.git' in self.markers and os.path.isfile(dotgit):
+            try:
+                with open(dotgit) as f:
+                    pointer = f.read().strip()
+                if pointer.startswith('gitdir:'):
+                    gitdir = os.path.join(path, pointer[len('gitdir:'):].strip())
+                    with open(os.path.join(gitdir, 'commondir')) as f:
+                        common = os.path.realpath(os.path.join(gitdir, f.read().strip()))
+                    if os.path.basename(common) == '.git':
+                        owner = os.path.dirname(common)
+                        if owner == self.real:
+                            return ROOT_PROJECT
+                        return self(owner)
+            except OSError:
+                pass  # A removed worktree may leave a stale .git pointer.
+        return claude.proj_name(claude.prefix_for(path), self.prefix)
 
     def _by_name(self, path):
         """Nothing on disk answered -- the directory is gone. Ask the name.
