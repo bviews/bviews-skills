@@ -502,6 +502,12 @@ def main():
         return any(real.startswith(os.path.normcase(os.path.realpath(root)) + os.sep)
                    for root in selected_roots[source])
 
+    # Reset per-run source caches so a new run retries transient external errors.
+    for mod in SOURCES.values():
+        reset = getattr(mod, 'reset_caches', None)
+        if reset:
+            reset()
+
     # Pass A: agent hours per session, and collect human messages (parsing is cached)
     scanned, counted, candidates = set(), set(), {}
     for sname in requested:
@@ -522,26 +528,30 @@ def main():
         ent = cache.get(jf)
         sig_fn = getattr(mod, 'cache_sig', None)
         meta_sig = sig_fn(jf, is_subagent) if sig_fn else None
+        cacheable = sig_fn is None or meta_sig is not None
         # Reuse only when the file is untouched *and* the cached record came
         # from this source's current parser (and matching external metadata).
-        if (ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
+        # If cache_sig returns None, external metadata is degraded: parse live
+        # and leave events-cache.json untouched.
+        if (cacheable and ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
                 and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION
                 and ent.get('meta_sig') == meta_sig):
             data = ent['data']   # unchanged -> reuse; changed -> reparse and overwrite
         else:
             data = mod.parse(jf, is_subagent)
-            rec = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
-                   'source': sname, 'project': pname, 'data': data}
-            if meta_sig is not None:
-                rec['meta_sig'] = meta_sig
-            cache[jf] = rec
-            cache_dirty = True
+            if cacheable:
+                rec = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
+                       'source': sname, 'project': pname, 'data': data}
+                if meta_sig is not None:
+                    rec['meta_sig'] = meta_sig
+                cache[jf] = rec
+                cache_dirty = True
         # Keep the owning repository after a worktree and its transcript are pruned.
         session_dirs = data.get('dirs') or []
         owner = resolver(session_dirs[0]) if session_dirs else None
         if owner and owner != OUTSIDE:
             pname = owner
-            if cache[jf].get('owner_project') != owner:
+            if cacheable and cache[jf].get('owner_project') != owner:
                 cache[jf]['owner_project'] = owner
                 cache_dirty = True
         if data.get('background') and not args.include_background:

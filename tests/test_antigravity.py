@@ -1,4 +1,6 @@
 """Tests for the Antigravity CLI session source, discovery, pricing and reports."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -135,14 +137,35 @@ class AntigravitySourceTest(Fixture):
         super().setUp()
         self.agy = os.path.join(self.tmp.name, 'antigravity-cli')
         os.makedirs(self.agy, exist_ok=True)
-        agy_src._DB_CACHE.clear()
-        agy_src._HISTORY_CACHE.clear()
+        agy_src.reset_caches()
 
     def agy_transcript(self, cid, events, filename='transcript_full.jsonl', root=None):
         base = root or self.agy
         path = os.path.join(base, 'brain', cid, '.system_generated', 'logs', filename)
         write_jsonl(path, events)
         return path
+
+    def run_agy_in_process(self, *extra, env_extra=None, disable_pricing=True):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('ANTIGRAVITY_HOME', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+                            'DEV_HOURS_NO_PRICING')}
+        env['DEV_HOURS_CONFIG'] = os.path.join(self.tmp.name, 'none.json')
+        if disable_pricing:
+            env['DEV_HOURS_NO_PRICING'] = '1'
+        if env_extra:
+            env.update(env_extra)
+        argv = [
+            CLI, '--source', 'antigravity',
+            '--antigravity-root', self.agy,
+            '--root-dir', self.workspace, '--data-dir', self.data, *extra,
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            dh.main()
+        return stdout.getvalue(), stderr.getvalue()
 
     def run_agy(self, *extra, env_extra=None):
         env = {k: v for k, v in os.environ.items()
@@ -367,18 +390,26 @@ class AntigravitySourceTest(Fixture):
     def test_corrupt_db_degrades_gracefully_to_tool_call_fallback(self):
         api = os.path.join(self.workspace, 'api')
         os.makedirs(os.path.join(api, '.git'))
-        with open(os.path.join(self.agy, 'conversation_summaries.db'), 'wb') as f:
+        db_path = os.path.join(self.agy, 'conversation_summaries.db')
+        with open(db_path, 'wb') as f:
             f.write(b'not a valid sqlite database')
         cid = '66666666-6666-6666-6666-666666666666'
-        self.agy_transcript(cid, [
+        tpath = self.agy_transcript(cid, [
             agy_user(ts(), 'edit api', step=0),
             agy_planner(ts(minutes=2), step=1, tool_calls=[
                 {'name': 'write_file', 'args': {'Path': os.path.join(api, 'app.py')}},
             ]),
         ])
-        day = self.run_agy()['days']['2026-03-02']
+        stdout, stderr = self.run_agy_in_process('--json')
+        day = json.loads(stdout)['days']['2026-03-02']
         self.assertIn('api', day)
         self.assertAlmostEqual(day['api']['agent_hours'], 2 / 60, places=2)
+        self.assertIn(db_path, stderr)
+        # Degraded corrupt-DB metadata must not pollute events-cache.json.
+        cache_path = os.path.join(self.data, os.path.basename(self.workspace), 'events-cache.json')
+        if os.path.exists(cache_path):
+            with open(cache_path) as f:
+                self.assertNotIn(tpath, json.load(f))
 
     def test_antigravity_state_dirs_are_transient_not_outside(self):
         # A git checkout inside an Antigravity brain/scratch directory must not
@@ -571,24 +602,150 @@ class AntigravitySourceTest(Fixture):
             'file:///C:/Users/Alice%20Smith/.gemini/antigravity-cli/conversation_summaries.db?mode=ro&immutable=1',
         )
 
+    def test_uri_to_path_malformed_non_local_and_pathlib_db_path(self):
+        self.assertIsNone(agy_src._uri_to_path('file://[bad/path'))
+        self.assertIsNone(agy_src._uri_to_path('file://remote-host/repo'))
+        self.assertIsNone(agy_src._uri_to_path('file://192.168.1.10/share'))
+        local_uri = 'file://localhost' + quote(os.path.abspath(self.workspace), safe='/')
+        self.assertEqual(agy_src._uri_to_path(local_uri), os.path.abspath(self.workspace))
+        self.assertEqual(
+            agy_src._uri_to_path(local_uri.replace('localhost', 'LOCALHOST', 1)),
+            os.path.abspath(self.workspace),
+        )
+
+        # Malformed and remote URIs in conversation_summaries.db are ignored safely without
+        # breaking the rest of the DB, and Path inputs work for both ?mode=ro and -wal checks.
+        cid = 'bbbb2222-0000-0000-0000-000000000001'
+        db_path = init_summaries_db(self.agy, [{'cid': cid, 'workspaces': [self.workspace]}], wal=True)
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute('PRAGMA wal_autocheckpoint=0')
+            conn.execute(
+                'UPDATE conversation_summaries SET workspace_uris=? WHERE conversation_id=?',
+                (json.dumps(['file://[bad/path', 'file://remote-host/repo', local_uri]), cid),
+            )
+            conn.commit()
+            db_path_obj = Path(db_path)
+            self.assertIsNotNone(agy_src._stat_sig(db_path_obj, include_wal=True))
+            meta, ok = agy_src._query_summaries_db(db_path_obj)
+            self.assertTrue(ok)
+            self.assertEqual(meta[cid]['workspaces'], [os.path.abspath(self.workspace)])
+
+            # Also exercise the immutable=1 + `-wal` branch with a Path object (no TypeError).
+            real_connect = sqlite3.connect
+
+            def locked_ro(target, *args, **kwargs):
+                if isinstance(target, str) and target.endswith('?mode=ro'):
+                    raise sqlite3.OperationalError('database is locked')
+                return real_connect(target, *args, **kwargs)
+
+            err_buf = io.StringIO()
+            with mock.patch.object(agy_src.sqlite3, 'connect', side_effect=locked_ro), \
+                    contextlib.redirect_stderr(err_buf):
+                fallback_meta, fallback_ok = agy_src._query_summaries_db(db_path_obj)
+            self.assertFalse(fallback_ok)
+            self.assertIn(cid, fallback_meta)
+            self.assertIn(db_path, err_buf.getvalue())
+        finally:
+            conn.close()
+
     def test_db_transient_lock_not_cached_and_events_cache_invalidates_on_db_update(self):
         api = os.path.join(self.workspace, 'api')
         os.makedirs(os.path.join(api, '.git'))
 
-        # 1) Process-level _DB_CACHE must not cache transient read failures.
-        cid_lock = 'cccc1111-0000-0000-0000-000000000001'
-        init_summaries_db(self.agy, [{'cid': cid_lock, 'workspaces': [api]}], wal=True)
-        real_query = agy_src._query_summaries_db
-        with mock.patch.object(agy_src, '_query_summaries_db', return_value=({}, False)):
-            self.assertEqual(agy_src._load_db_meta(self.agy), {})
-        # Next call after lock clears must retry and load real data.
-        with mock.patch.object(agy_src, '_query_summaries_db', side_effect=real_query):
-            loaded = agy_src._load_db_meta(self.agy)
-            self.assertIn(cid_lock, loaded)
+        # 1) Real _query_summaries_db lock fallback to immutable=1 with a non-empty -wal:
+        #    returns (meta, False), warns once to stderr, avoids retry storms within one run,
+        #    never writes degraded metadata to events-cache.json, and recovers on a new run.
+        cid_lock1 = 'cccc1111-0000-0000-0000-000000000001'
+        cid_lock2 = 'cccc1111-0000-0000-0000-000000000002'
+        db_path = init_summaries_db(self.agy, [
+            {'cid': cid_lock1, 'workspaces': [self.workspace]},
+            {'cid': cid_lock2, 'workspaces': [self.workspace]},
+        ], wal=True)
+        t_lock1 = self.agy_transcript(cid_lock1, [
+            agy_user(ts(), 'locked session one', step=0),
+            agy_planner(ts(minutes=2), step=1),
+        ])
+        t_lock2 = self.agy_transcript(cid_lock2, [
+            agy_user(ts(hours=1), 'locked session two', step=0),
+            agy_planner(ts(hours=1, minutes=2), step=1),
+        ])
+        cache_path = os.path.join(self.data, os.path.basename(self.workspace), 'events-cache.json')
+
+        # Keep an open connection with an uncheckpointed WAL update so -wal is genuinely non-empty.
+        writer = sqlite3.connect(db_path)
+        try:
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute(
+                'UPDATE conversation_summaries SET workspace_uris=? WHERE conversation_id=?',
+                (json.dumps([file_uri(api)]), cid_lock1),
+            )
+            writer.commit()
+            self.assertGreater(os.path.getsize(f'{db_path}-wal'), 0)
+
+            real_connect = sqlite3.connect
+            ro_attempts = []
+
+            def locked_ro_connect(target, *args, **kwargs):
+                if isinstance(target, str) and target.endswith('?mode=ro'):
+                    ro_attempts.append(target)
+                    raise sqlite3.OperationalError('database is locked')
+                return real_connect(target, *args, **kwargs)
+
+            # Direct _query_summaries_db call verifies immutable fallback + deduped stderr warning.
+            err_direct = io.StringIO()
+            with mock.patch.object(agy_src.sqlite3, 'connect', side_effect=locked_ro_connect), \
+                    contextlib.redirect_stderr(err_direct):
+                meta1, ok1 = agy_src._query_summaries_db(db_path)
+                meta2, ok2 = agy_src._query_summaries_db(db_path)
+            self.assertFalse(ok1)
+            self.assertFalse(ok2)
+            self.assertEqual(meta1[cid_lock1]['workspaces'], [self.workspace])
+            self.assertEqual(meta2[cid_lock1]['workspaces'], [self.workspace])
+            warn_lines = [ln for ln in err_direct.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(warn_lines), 1)
+            self.assertIn(db_path, warn_lines[0])
+            self.assertIn('database is locked', warn_lines[0])
+            self.assertIn('-wal', warn_lines[0])
+
+            # Full in-process dev_hours.main() run while locked:
+            # - queries SQLite once (no 3N retry storm across multiple sessions)
+            # - emits warning to stderr
+            # - skips writing degraded metadata to events-cache.json
+            ro_attempts.clear()
+            with mock.patch.object(agy_src.sqlite3, 'connect', side_effect=locked_ro_connect):
+                locked_out, locked_err = self.run_agy_in_process('--json')
+            self.assertEqual(len(ro_attempts), 1)
+            self.assertIn(db_path, locked_err)
+            self.assertIn('-wal', locked_err)
+            locked_day = json.loads(locked_out)['days']['2026-03-02']
+            self.assertEqual(set(locked_day), {'(root)'})
+            self.assertFalse(os.path.exists(cache_path))
+
+            # Once the lock clears, the next run resets caches, reads the live WAL update,
+            # and persists valid metadata to events-cache.json.
+            unlocked_out, unlocked_err = self.run_agy_in_process('--json')
+            self.assertEqual(unlocked_err, '')
+            unlocked_day = json.loads(unlocked_out)['days']['2026-03-02']
+            self.assertEqual(set(unlocked_day), {'(root)', 'api'})
+            self.assertEqual(unlocked_day['api']['prompts'], ['locked session one'])
+            self.assertTrue(os.path.exists(cache_path))
+            with open(cache_path) as f:
+                cached = json.load(f)
+            self.assertIn(t_lock1, cached)
+            self.assertIn(t_lock2, cached)
+            self.assertEqual(cached[t_lock1]['meta_sig'], [False, [api]])
+        finally:
+            writer.close()
+
+        # Clean up part-1 transcripts before part-2 WAL invalidation test.
+        shutil.rmtree(os.path.join(self.agy, 'brain'))
+        os.remove(cache_path)
+        agy_src.reset_caches()
 
         # 2) WAL updates without touching transcript invalidate both _DB_CACHE and events-cache.json.
-        cid_ws = 'cccc1111-0000-0000-0000-000000000002'
-        cid_sub = 'cccc1111-0000-0000-0000-000000000003'
+        cid_ws = 'cccc1111-0000-0000-0000-000000000003'
+        cid_sub = 'cccc1111-0000-0000-0000-000000000004'
         init_summaries_db(self.agy, [
             {'cid': cid_ws, 'workspaces': [self.workspace]},
             {'cid': cid_sub, 'workspaces': [self.workspace]},
@@ -610,7 +767,6 @@ class AntigravitySourceTest(Fixture):
         # Update DB in WAL mode (transcripts are untouched):
         # - cid_ws workspace changes from root to api
         # - cid_sub is marked as a subagent
-        db_path = os.path.join(self.agy, 'conversation_summaries.db')
         conn = sqlite3.connect(db_path)
         try:
             conn.execute('PRAGMA wal_autocheckpoint=0')
@@ -669,6 +825,74 @@ class AntigravitySourceTest(Fixture):
         self.assertNotIn(t_empty, found)
         self.assertFalse(agy_src._is_jsonl_subagent(t_empty))
 
+    def test_mixed_system_message_and_background_prompt_boundaries(self):
+        # 1) Session starting with SYSTEM_MESSAGE that later receives a USER_INPUT is NOT a subagent.
+        cid_sys_then_user = 'eeee1111-0000-0000-0000-000000000001'
+        t_sys_user = self.agy_transcript(cid_sys_then_user, [
+            agy_system(ts(), 'startup context', step=0),
+            agy_planner(ts(minutes=1), step=1),
+            agy_user(ts(minutes=2), 'real user follow-up', step=2),
+            agy_planner(ts(minutes=4), step=3, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(self.workspace, 'u.py')}},
+            ]),
+        ])
+        self.assertFalse(agy_src._is_jsonl_subagent(t_sys_user))
+        prefix = agy_src.claude.prefix_for(self.workspace)
+        found = {path: (proj, is_sub)
+                 for path, proj, is_sub in agy_src.iter_sessions(self.agy, self.workspace, prefix)}
+        self.assertEqual(found[t_sys_user], ('(root)', False))
+
+        # 2) Session containing both a background prompt and a real human USER_INPUT:
+        #    background must stay False and only the human prompt is kept.
+        cid_mixed_bg = 'eeee1111-0000-0000-0000-000000000002'
+        t_mixed_bg = self.agy_transcript(cid_mixed_bg, [
+            agy_user(ts(hours=1), TITLE_PROMPT, step=0),
+            agy_planner(ts(hours=1, minutes=1), step=1),
+            agy_user(ts(hours=1, minutes=2), 'fix real bug', step=2),
+            agy_planner(ts(hours=1, minutes=4), step=3),
+        ])
+        parsed = agy_src.parse(t_mixed_bg)
+        self.assertFalse(parsed['background'])
+        human_texts = [ev[2] for ev in parsed['events'] if ev[1]]
+        self.assertEqual(human_texts, ['fix real bug'])
+
+    def test_e2e_cli_pricing_cache_write_effort_suffix_and_no_price(self):
+        cid = 'ffff1111-0000-0000-0000-000000000001'
+        init_summaries_db(self.agy, [{'cid': cid, 'workspaces': [self.workspace]}])
+        # gpt-5.4 BUILTIN_PRICES: in=2.5e-6, out=1.5e-5, cread=2.5e-7, c5m=in*1.25=3.125e-6
+        # Cost = 1e6*2.5e-6 ($2.50) + 1e5*1.5e-5 ($1.50) + 4e6*2.5e-7 ($1.00) + 8e5*3.125e-6 ($2.50) = $7.50
+        self.agy_transcript(cid, [
+            agy_user(ts(), 'run priced and unpriced models', step=0),
+            agy_planner(
+                ts(minutes=2), step=1, model='gpt-5.4-high',
+                inp=1_000_000, out=100_000, cread=4_000_000,
+                cache_write_tokens=800_000,
+            ),
+            agy_planner(
+                ts(minutes=4), step=2, model='gemini-4-neon-high',
+                inp=5000, out=500, cread=10000,
+            ),
+        ])
+        missing_cache = os.path.join(self.tmp.name, 'no-pricing-cache.json')
+        with mock.patch.object(dh.urllib.request, 'urlopen', side_effect=OSError('offline')), \
+                mock.patch.object(dh, 'PRICING_CACHE', missing_cache):
+            json_out, _ = self.run_agy_in_process('--json', disable_pricing=False)
+            console_out, _ = self.run_agy_in_process('--lang', 'en', disable_pricing=False)
+
+        payload = json.loads(json_out)
+        day = payload['days']['2026-03-02']['(root)']
+        m_gpt = day['models']['gpt-5.4-high']
+        self.assertEqual(m_gpt['cache_write_5m'], 800_000)
+        self.assertEqual(m_gpt['cost_usd'], 7.5)
+        m_unk = day['models']['gemini-4-neon-high']
+        self.assertIsNone(m_unk['cost_usd'])
+        self.assertEqual(day['cost_usd'], 7.5)
+
+        self.assertIn('gpt-5.4-high', console_out)
+        self.assertIn('$7.50', console_out)
+        self.assertIn('gemini-4-neon-high', console_out)
+        self.assertIn('[NO PRICE!]', console_out)
+
 
 class AntigravityDiscoveryTest(Fixture):
     def setUp(self):
@@ -678,6 +902,7 @@ class AntigravityDiscoveryTest(Fixture):
             'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR',
             'ANTIGRAVITY_HOME', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'XDT_USER_DATA_DIR')}
         self.env.update(HOME=str(self.home),
+                        USERPROFILE=str(self.home),
                         DEV_HOURS_NO_PRICING='1',
                         DEV_HOURS_CONFIG=str(self.home / 'none.json'))
 
@@ -731,12 +956,19 @@ class AntigravityDiscoveryTest(Fixture):
         custom = Path(self.tmp.name) / 'custom-agy'
         default_root.mkdir(parents=True)
         custom.mkdir(parents=True)
-        env = {'HOME': str(self.home), 'ANTIGRAVITY_EXECUTABLE_DATA_DIR': str(custom)}
+        env = {
+            'HOME': str(self.home),
+            'USERPROFILE': str(self.home),
+            'ANTIGRAVITY_EXECUTABLE_DATA_DIR': str(custom),
+        }
         with mock.patch.dict(os.environ, env, clear=True):
             roots = discover_roots(include_cindy=False)
-            self.assertEqual(len(roots['antigravity']), 2)
+            self.assertEqual(
+                roots['antigravity'],
+                [os.path.abspath(str(default_root)), os.path.abspath(str(custom))],
+            )
             overridden = discover_roots(overrides={'antigravity': [str(custom)]}, include_cindy=False)
-            self.assertEqual(overridden['antigravity'], [str(custom)])
+            self.assertEqual(overridden['antigravity'], [os.path.abspath(str(custom))])
 
 
 class AntigravityPricingAndReportTest(unittest.TestCase):

@@ -26,6 +26,7 @@ import os
 from pathlib import Path, PurePath
 import re
 import sqlite3
+import sys
 from urllib.parse import unquote, urlparse
 
 from . import claude, codex
@@ -43,8 +44,16 @@ _META_TAGS = re.compile(
 )
 _META_OPEN = re.compile(r'<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE|SKILL)\b')
 
-_DB_CACHE = {}       # db_path -> (stat_sig, {cid: {'workspaces': [...], 'is_subagent': bool}})
+_DB_CACHE = {}       # db_path -> (stat_sig, {cid: {'workspaces': [...], 'is_subagent': bool}}, ok)
+_DB_WARNINGS = set() # (db_path, stat_sig, reason) already warned in this run
 _HISTORY_CACHE = {}  # history_path -> (stat_sig, {cid: [workspace, ...]})
+
+
+def reset_caches():
+    """Clear per-run metadata caches and warning deduplication state."""
+    _DB_CACHE.clear()
+    _DB_WARNINGS.clear()
+    _HISTORY_CACHE.clear()
 
 
 def conversation_id_for(path):
@@ -73,7 +82,12 @@ def _uri_to_path(uri):
     if not isinstance(uri, str) or not uri:
         return None
     if uri.startswith('file://'):
-        parsed = urlparse(uri)
+        try:
+            parsed = urlparse(uri)
+        except ValueError:
+            return None
+        if parsed.netloc.lower() not in ('', 'localhost'):
+            return None
         path = unquote(parsed.path or '')
         if len(path) >= 3 and path[0] == '/' and path[2] == ':':
             path = path[1:]
@@ -111,6 +125,7 @@ def _parse_workspace_uris(raw):
 
 
 def _stat_sig(path, include_wal=False):
+    path = os.fspath(path)
     try:
         st = os.stat(path)
     except OSError:
@@ -118,7 +133,7 @@ def _stat_sig(path, include_wal=False):
     sig = [st.st_mtime_ns, st.st_size]
     if include_wal:
         try:
-            wst = os.stat(path + '-wal')
+            wst = os.stat(f'{path}-wal')
             sig.extend([wst.st_mtime_ns, wst.st_size])
         except OSError:
             sig.extend([None, None])
@@ -128,23 +143,37 @@ def _stat_sig(path, include_wal=False):
 def _sqlite_readonly_uris(db_path):
     """Build SQLite read-only file URIs compatible with POSIX and Windows paths."""
     base = (db_path.as_uri() if isinstance(db_path, PurePath)
-            else Path(os.path.abspath(db_path)).as_uri())
+            else Path(os.path.abspath(os.fspath(db_path))).as_uri())
     return (f'{base}?mode=ro', f'{base}?mode=ro&immutable=1')
 
 
-def _query_summaries_db(db_path):
+def _warn_db(db_path, sig, reason):
+    key = (db_path, sig, reason)
+    if key not in _DB_WARNINGS:
+        _DB_WARNINGS.add(key)
+        print(f'warning: antigravity DB {db_path}: {reason}', file=sys.stderr)
+
+
+def _query_summaries_db(db_path, sig=None):
     """Read conversation metadata from conversation_summaries.db without creating or modifying it.
 
-    Returns `(meta, ok)`. When reading fails (e.g. transient lock) or an immutable
-    fallback skips a non-empty `-wal`, `ok` is False so callers do not cache stale data.
+    Returns `(meta, ok)`. When reading fails (e.g. transient lock or corrupt DB)
+    or an immutable fallback skips a non-empty `-wal`, warns to stderr once per
+    `(db_path, sig, reason)` and returns `ok=False` so callers skip caching.
     """
+    db_str = os.fspath(db_path)
+    if sig is None:
+        sig = _stat_sig(db_str, include_wal=True)
+    first_err = None
+    last_err = None
     for idx, uri in enumerate(_sqlite_readonly_uris(db_path)):
         conn = None
         try:
-            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+            conn = sqlite3.connect(uri, uri=True, timeout=0.1)
             cur = conn.cursor()
             cols = {row[1] for row in cur.execute('PRAGMA table_info(conversation_summaries)')}
             if 'conversation_id' not in cols:
+                _warn_db(db_str, sig, 'missing conversation_summaries.conversation_id column; skipping DB metadata')
                 return {}, False
             wanted = [c for c in ('conversation_id', 'workspace_uris',
                                   'parent_conversation_id', 'nesting_depth', 'agent_name')
@@ -172,11 +201,21 @@ def _query_summaries_db(db_path):
             wal_pending = False
             if idx > 0:
                 try:
-                    wal_pending = os.path.getsize(db_path + '-wal') > 0
+                    wal_pending = os.path.getsize(f'{db_str}-wal') > 0
                 except OSError:
                     wal_pending = False
+            if wal_pending:
+                _warn_db(
+                    db_str,
+                    sig,
+                    f'read-only open failed ({first_err}); fell back to immutable=1 with '
+                    'non-empty -wal (metadata may be stale, skipping cache)',
+                )
             return meta, not wal_pending
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError) as exc:
+            if idx == 0:
+                first_err = exc
+            last_err = exc
             continue
         finally:
             if conn is not None:
@@ -184,32 +223,45 @@ def _query_summaries_db(db_path):
                     conn.close()
                 except sqlite3.Error:
                     pass
+    _warn_db(
+        db_str,
+        sig,
+        f'failed to read SQLite database ({last_err}); falling back to history/tool hints',
+    )
     return {}, False
 
 
-def _load_db_meta(root):
+def _load_db_state(root):
+    """Return `(meta_by_cid, ok)` for `<root>/conversation_summaries.db`.
+
+    Stores `(sig, meta, ok)` in `_DB_CACHE` to avoid retry storms within a run;
+    `reset_caches()` clears it at the start of each `dev_hours.main()` run.
+    """
     if not root:
-        return {}
-    db_path = os.path.join(root, 'conversation_summaries.db')
+        return {}, True
+    db_path = os.path.join(os.fspath(root), 'conversation_summaries.db')
     if not os.path.isfile(db_path):
         _DB_CACHE.pop(db_path, None)
-        return {}
+        return {}, True
     sig = _stat_sig(db_path, include_wal=True)
     if sig is None:
-        return {}
+        return {}, False
     cached = _DB_CACHE.get(db_path)
     if cached and cached[0] == sig:
-        return cached[1]
-    meta, ok = _query_summaries_db(db_path)
-    if ok:
-        _DB_CACHE[db_path] = (sig, meta)
-    return meta
+        return cached[1], cached[2]
+    meta, ok = _query_summaries_db(db_path, sig=sig)
+    _DB_CACHE[db_path] = (sig, meta, ok)
+    return meta, ok
+
+
+def _load_db_meta(root):
+    return _load_db_state(root)[0]
 
 
 def _load_history_meta(root):
     if not root:
         return {}
-    hist_path = os.path.join(root, 'history.jsonl')
+    hist_path = os.path.join(os.fspath(root), 'history.jsonl')
     if not os.path.isfile(hist_path):
         _HISTORY_CACHE.pop(hist_path, None)
         return {}
@@ -242,19 +294,27 @@ def _load_history_meta(root):
 
 
 def _session_meta(root, cid):
-    db_entry = _load_db_meta(root).get(cid) or {}
+    db_meta, db_ok = _load_db_state(root)
+    db_entry = db_meta.get(cid) or {}
     hist_ws = _load_history_meta(root).get(cid) or []
     workspaces = _dedup_paths(chain(db_entry.get('workspaces') or (), hist_ws))
     return {
         'workspaces': workspaces,
         'is_subagent': bool(db_entry.get('is_subagent')),
+        'db_ok': db_ok,
     }
 
 
 def cache_sig(path, is_subagent=False):
-    """External metadata fingerprint so events-cache.json invalidates on DB/history updates."""
+    """External metadata fingerprint so events-cache.json invalidates on DB/history updates.
+
+    Returns None when DB metadata is degraded/untrusted so callers parse live
+    without writing stale metadata into events-cache.json.
+    """
     cid = conversation_id_for(path)
     meta = _session_meta(_root_for_transcript(path), cid)
+    if not meta['db_ok']:
+        return None
     return [bool(is_subagent) or meta['is_subagent'], meta['workspaces']]
 
 
