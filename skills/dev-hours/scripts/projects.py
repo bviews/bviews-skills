@@ -42,7 +42,7 @@ never move an hour anywhere.
 """
 import os
 
-from sources import claude, codex
+from sources import antigravity, claude, codex
 
 ROOT_PROJECT = '(root)'
 # Work that happened in a repository outside the workspace: not ours to count.
@@ -59,7 +59,15 @@ def _agent_state_dirs():
     directories need no such rule: they are not repositories, so they never
     answer the question in the first place.
     """
-    dirs = [claude.DEFAULT_ROOT, os.path.dirname(claude.DEFAULT_ROOT), codex.DEFAULT_ROOT]
+    dirs = [
+        claude.DEFAULT_ROOT,
+        os.path.dirname(claude.DEFAULT_ROOT),
+        codex.DEFAULT_ROOT,
+        antigravity.DEFAULT_ROOT,
+        os.path.expanduser('~/.gemini/antigravity'),
+        os.environ.get('ANTIGRAVITY_HOME'),
+        os.environ.get('ANTIGRAVITY_EXECUTABLE_DATA_DIR'),
+    ]
     return tuple(sorted({os.path.realpath(os.path.expanduser(d)) for d in dirs if d}))
 
 
@@ -68,6 +76,115 @@ TRANSIENT_DIRS = _agent_state_dirs()
 
 def _is_transient(real):
     return any(real == d or real.startswith(d + os.sep) for d in TRANSIENT_DIRS)
+
+
+def worktree_owner(path):
+    """Owning repository realpath of a linked git worktree at `path`, or None."""
+    if not path:
+        return None
+    dotgit = os.path.join(path, '.git')
+    if not os.path.isfile(dotgit):
+        return None
+    try:
+        with open(dotgit, errors='replace') as f:
+            pointer = f.read().strip()
+        if not pointer.startswith('gitdir:'):
+            return None
+        target = pointer[len('gitdir:'):].strip()
+        if not target:
+            return None
+        gitdir = os.path.join(path, target)
+        with open(os.path.join(gitdir, 'commondir'), errors='replace') as f:
+            rel_common = f.read().strip()
+        if not rel_common:
+            return None
+        common = os.path.realpath(os.path.join(gitdir, rel_common))
+        if os.path.basename(common) == '.git' and os.path.isdir(common):
+            return os.path.dirname(common)
+    except OSError:
+        return None  # A removed or broken worktree may leave a stale .git pointer.
+    return None
+
+
+def enclosing_worktree_owner(path):
+    """Owning repository realpath if `path` lies inside a linked git worktree."""
+    if not path or not os.path.isabs(path):
+        return None
+    try:
+        cur = os.path.realpath(path)
+    except OSError:
+        return None
+    if _is_transient(cur):
+        return None
+    while True:
+        if os.path.exists(os.path.join(cur, '.git')):
+            return worktree_owner(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur or _is_transient(parent):
+            return None
+        cur = parent
+
+
+def _repo_worktrees(repo_dir):
+    """Existing linked worktree directories registered under `repo_dir/.git/worktrees`."""
+    wt_root = os.path.join(repo_dir, '.git', 'worktrees')
+    if not os.path.isdir(wt_root):
+        return []
+    out = []
+    try:
+        entries = sorted(os.scandir(wt_root), key=lambda e: e.name)
+    except OSError:
+        return []
+    for e in entries:
+        if not e.is_dir(follow_symlinks=False):
+            continue
+        try:
+            with open(os.path.join(e.path, 'gitdir'), errors='replace') as f:
+                target = f.read().strip()
+        except OSError:
+            continue
+        if not target:
+            continue
+        dotgit = os.path.normpath(os.path.join(e.path, target))
+        if os.path.basename(dotgit) == '.git':
+            wt_dir = os.path.dirname(dotgit)
+            if os.path.isdir(wt_dir):
+                out.append(wt_dir)
+    return out
+
+
+def linked_worktree_dirs(root_dir, depth=2):
+    """Existing linked git worktree directories owned by `root_dir` or its sub-repos."""
+    if not root_dir or not os.path.isdir(root_dir):
+        return []
+    found, seen = [], set()
+
+    def add_repo(repo_dir):
+        for wt in _repo_worktrees(repo_dir):
+            key = os.path.normcase(os.path.realpath(wt))
+            if key not in seen:
+                seen.add(key)
+                found.append(wt)
+
+    if os.path.exists(os.path.join(root_dir, '.git')):
+        add_repo(root_dir)
+        return found
+
+    def walk(path, remaining):
+        try:
+            entries = sorted(os.scandir(path), key=lambda e: e.name)
+        except OSError:
+            return
+        for e in entries:
+            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
+                continue
+            if os.path.exists(os.path.join(e.path, '.git')):
+                add_repo(e.path)
+            elif remaining > 1:
+                walk(e.path, remaining - 1)
+
+    walk(root_dir, depth)
+    return found
 
 
 class ProjectResolver:
@@ -126,9 +243,12 @@ class ProjectResolver:
     def _resolve(self, dirpath):
         try:
             real = os.path.realpath(dirpath)
-            rel = os.path.relpath(real, self.real)
-        except (OSError, ValueError):
+        except OSError:
             return None
+        try:
+            rel = os.path.relpath(real, self.real)
+        except ValueError:
+            return self._outside(real)
         if rel == os.curdir:
             return None      # the workspace root itself is not a sub-project
         if os.path.isabs(rel) or rel == os.pardir or rel.startswith(os.pardir + os.sep):
@@ -140,24 +260,22 @@ class ProjectResolver:
                 return self._repo_project(cand)
         return self._by_name(os.path.join(self.base, *parts))
 
+    def _in_workspace(self, real):
+        try:
+            rel = os.path.relpath(real, self.real)
+        except ValueError:
+            return False
+        return not (os.path.isabs(rel) or rel == os.pardir or rel.startswith(os.pardir + os.sep))
+
     def _repo_project(self, path):
         """A linked worktree's .git points back to its owning repository."""
-        dotgit = os.path.join(path, '.git')
-        if '.git' in self.markers and os.path.isfile(dotgit):
-            try:
-                with open(dotgit) as f:
-                    pointer = f.read().strip()
-                if pointer.startswith('gitdir:'):
-                    gitdir = os.path.join(path, pointer[len('gitdir:'):].strip())
-                    with open(os.path.join(gitdir, 'commondir')) as f:
-                        common = os.path.realpath(os.path.join(gitdir, f.read().strip()))
-                    if os.path.basename(common) == '.git':
-                        owner = os.path.dirname(common)
-                        if owner == self.real:
-                            return ROOT_PROJECT
-                        return self(owner)
-            except OSError:
-                pass  # A removed worktree may leave a stale .git pointer.
+        if '.git' in self.markers:
+            owner = worktree_owner(path)
+            if owner:
+                if owner == self.real:
+                    return ROOT_PROJECT
+                if owner != os.path.realpath(path):
+                    return self(owner)
         return claude.proj_name(claude.prefix_for(path), self.prefix)
 
     def _by_name(self, path):
@@ -184,13 +302,24 @@ class ProjectResolver:
         Only a repository answers "another project". Everything else out here --
         a scratch file, /tmp, the agent's own state -- is where work *about* this
         workspace spills, and says nothing about whose hour this is.
+
+        A linked git worktree parked outside the workspace still belongs to this
+        workspace when its owning repository is the workspace root or lives
+        inside it.
         """
-        if not self.drop_outside or _is_transient(real):
+        if _is_transient(real):
             return None
         cur = real
         while True:
             if any(os.path.exists(os.path.join(cur, m)) for m in self.markers):
-                return OUTSIDE
+                if '.git' in self.markers:
+                    owner = worktree_owner(cur)
+                    if owner and owner != cur:
+                        if owner == self.real:
+                            return ROOT_PROJECT
+                        if self._in_workspace(owner):
+                            return self(owner)
+                return OUTSIDE if self.drop_outside else None
             parent = os.path.dirname(cur)
             if parent == cur or _is_transient(parent):
                 return None

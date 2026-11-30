@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import resolve_lang  # noqa: E402
-from i18n import t, week_span, weekday_names  # noqa: E402
+from i18n import source_rank, t, week_span, weekday_names  # noqa: E402
 
 CSS = """
 :root {
@@ -270,8 +270,8 @@ def render(data, summaries, lang=None):
                   f'<td class="n">{sym}{TC:,.0f}</td></tr>')
 
     model_rows = ''
-    source_order = {'claude': 0, 'codex': 1, 'other': 2}
-    for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
+    for m in sorted(model, key=lambda m: (
+            source_rank(m, model[m].get('sources'), _agent_kind), -model[m]['cost'], m)):
         v = model[m]
         cost = (f'<span class="warn">{t("r.noprice", lang)}</span>' if v.get('no_price')
                 else f'{sym}{v["cost"]:,.0f}')

@@ -6,7 +6,7 @@ English | [中文](README.md)
 
 | Skill | What it does |
 |---|---|
-| [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code and Codex session history, and turns them into a timesheet you can send a client. |
+| [dev-hours](skills/dev-hours) | Measures development hours and token cost from your Claude Code, Codex, Pi (including Cindy), and Antigravity CLI session history, and turns them into a timesheet you can send a client. |
 | [log-hours](skills/log-hours) | Logs the work no agent saw — design sessions, meetings, research — in one sentence, so the next dev-hours run counts it. Ships together with dev-hours. |
 
 ---
@@ -217,10 +217,18 @@ the skill passes it through for that run.
 
 ## Where the data comes from, and where it goes
 
-- **Reads** `~/.claude/projects/**/*.jsonl` and
-  `~/.codex/{sessions,archived_sessions}/**/*.jsonl` — the session history Claude
-  Code and Codex already write on your machine. Both are read and merged per
-  repository; `--source claude|codex` narrows it to one.
+- **Reads** `~/.claude/projects/**/*.jsonl`,
+  `~/.codex/{sessions,archived_sessions}/**/*.jsonl`,
+  `~/.pi/agent/sessions/**/*.jsonl` (plus Cindy homes), and
+  `~/.gemini/antigravity-cli/brain/<cid>/.system_generated/logs/transcript_full.jsonl`
+  (falling back to `transcript.jsonl`, with read-only metadata from
+  `conversation_summaries.db` and `history.jsonl`) — the session history these
+  agents already write on your machine. All are discovered and merged per
+  repository by default; `--source claude|codex|pi|antigravity` narrows it to
+  one, and Antigravity roots also accept `ANTIGRAVITY_HOME`,
+  `ANTIGRAVITY_EXECUTABLE_DATA_DIR`, or repeatable `--antigravity-root` flags.
+  Only JSONL transcripts (Antigravity CLI) are supported; encrypted binary `.pb`
+  conversations from Antigravity IDE/Desktop are not supported.
 - **Reads** `~/.dev-hours/<workspace>/manual.jsonl` — the work you logged by
   hand with log-hours because no agent saw it; `--no-manual` leaves it out.
 - **Writes** `~/.dev-hours/<workspace>/` — a parse cache and your daily notes.

@@ -207,6 +207,7 @@ STRINGS = {
     'r.agent.claude': {'en': 'Claude Code', 'zh': 'Claude Code'},
     'r.agent.pi': {'en': 'Pi', 'zh': 'Pi'},
     'r.agent.codex': {'en': 'Codex', 'zh': 'Codex'},
+    'r.agent.antigravity': {'en': 'Antigravity', 'zh': 'Antigravity'},
     'r.agent.other': {'en': 'Other', 'zh': '其他'},
     'r.footnote.dedup': {
         'en': '* On the total row the dedup / billable columns are merged across projects '
@@ -279,6 +280,17 @@ def t(key, lang='en', **kw):
 
 def weekday_names(lang='en'):
     return STRINGS['x.weekday'].get(lang) or STRINGS['x.weekday']['en']
+
+
+SOURCE_ORDER = {'claude': 0, 'codex': 1, 'pi': 2, 'antigravity': 3, 'other': 4}
+
+
+def source_rank(model, sources=None, fallback_kind=None):
+    """Sort rank for a model's runtime source(s), with legacy model-name fallback."""
+    if sources:
+        return min(SOURCE_ORDER.get(s, SOURCE_ORDER['other']) for s in sources)
+    kind = fallback_kind(model) if callable(fallback_kind) else fallback_kind
+    return SOURCE_ORDER.get(kind or 'other', SOURCE_ORDER['other'])
 
 
 def week_span(week_start, lo=None, hi=None):

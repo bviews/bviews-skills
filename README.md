@@ -6,7 +6,7 @@
 
 | Skill | 干什么的 |
 |---|---|
-| [dev-hours](skills/dev-hours) | 从 Claude Code 和 Codex 的 session 记录里算出工时和 token 成本，直接生成能发给客户的工时明细。 |
+| [dev-hours](skills/dev-hours) | 从 Claude Code、Codex、Pi（含 Cindy）和 Antigravity CLI 的 session 记录里算出工时和 token 成本，直接生成能发给客户的工时明细。 |
 | [log-hours](skills/log-hours) | 一句话记下没经过 Agent 的活——设计、开会、调研——dev-hours 下次统计时一并算进去。跟 dev-hours 装在一起。 |
 
 ---
@@ -171,9 +171,7 @@ dev-hours 自动读进来，**算作用户工时**——都是你自己在干活
 
 ## 数据从哪来，又去哪
 
-- **读** `~/.claude/projects/**/*.jsonl` 和 `~/.codex/{sessions,archived_sessions}/**/*.jsonl`，
-  也就是 Claude Code 和 Codex 本来就在你机器上写的会话记录。两边默认都读，按仓库合并；
-  `--source claude|codex` 可以只看其中一个。
+- **读** `~/.claude/projects/**/*.jsonl`、`~/.codex/{sessions,archived_sessions}/**/*.jsonl`、`~/.pi/agent/sessions/**/*.jsonl`（及 Cindy 内置目录）和 `~/.gemini/antigravity-cli/brain/<cid>/.system_generated/logs/transcript_full.jsonl`（缺失时回退 `transcript.jsonl`，同时只读 `conversation_summaries.db` / `history.jsonl` 辅助工作区与子代理归属），也就是这些 Agent 本来就在你机器上写的会话记录。默认全部自动发现并按仓库合并；`--source claude|codex|pi|antigravity` 可以只看其中一个，Antigravity 目录还支持 `ANTIGRAVITY_HOME`、`ANTIGRAVITY_EXECUTABLE_DATA_DIR` 环境变量和 `--antigravity-root`（可重复传参）覆盖。当前仅支持 JSONL 转录形态（Antigravity CLI），暂不支持 Antigravity IDE / Desktop 的加密二进制 `.pb` 会话文件。
 - **读** `~/.dev-hours/<工作区>/manual.jsonl`，也就是你用 log-hours 手工记的那些没经过 Agent 的活；`--no-manual` 可以不算。
 - **写** `~/.dev-hours/<工作区>/`，一份解析缓存加你的每日交付说明。
 - **不往任何地方发数据**。唯一的联网是拉 [LiteLLM 公开定价表](https://github.com/BerriAI/litellm)，好让新上线的模型也能算对价钱；`DEV_HOURS_NO_PRICING=1` 可以连这一步也关掉。

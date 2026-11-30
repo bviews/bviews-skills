@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import resolve_lang  # noqa: E402
-from i18n import t, week_span, weekday_names  # noqa: E402
+from i18n import source_rank, t, week_span, weekday_names  # noqa: E402
 
 try:
     from openpyxl import Workbook
@@ -267,8 +267,8 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
                    + tok_heads + [t('r.col.cost', lang)])
     r = _table(ws, r, model_heads)
     ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left', vertical='center')
-    source_order = {'claude': 0, 'codex': 1, 'other': 2}
-    for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
+    for m in sorted(model, key=lambda m: (
+            source_rank(m, model[m].get('sources'), _agent_kind), -model[m]['cost'], m)):
         v = model[m]
         cost = t('r.noprice', lang) if v.get('no_price') else round(v['cost'], 2)
         toks = ([_fmt_tok(v['input']), _fmt_tok(v['output']),

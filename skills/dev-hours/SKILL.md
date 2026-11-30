@@ -1,25 +1,33 @@
 ---
 name: dev-hours
-description: Measure local Claude Code, Codex, and Pi development time, automatically including Cindy sessions, with agent and user hours, token cost, and Markdown, HTML, or Excel reports. Use for timesheets, invoices, work reports, or requests such as 统计工时、工时报告、对账。
+description: Measure local Claude Code, Codex, Pi, and Antigravity CLI development time, automatically including Cindy sessions, with agent and user hours, token cost, and Markdown, HTML, or Excel reports. Use for timesheets, invoices, work reports, or requests such as 统计工时、工时报告、对账。
 ---
 
 # Development hours
 
 Counts real working time from the session history of the coding agents on this
-machine — Claude Code, Codex and Pi, including their sessions inside Cindy —
-plus the work logged by hand that no agent saw (`log-hours`), and writes up what
-was delivered each day. All of it is read by default and merged per project, so
-a workspace worked on with several agents and a few meetings produces one set of
-numbers.
+machine — Claude Code, Codex, Pi (including their sessions inside Cindy), and
+Antigravity CLI — plus the work logged by hand that no agent saw (`log-hours`),
+and writes up what was delivered each day. All of it is read by default and
+merged per project, so a workspace worked on with several agents and a few
+meetings produces one set of numbers.
 
 ## Automatic history discovery
 
-No extra flags are needed for Cindy. The script combines these existing local
-histories, regardless of which harness runs the skill:
+No extra flags are needed for Cindy or Antigravity CLI. The script combines
+these existing local histories, regardless of which harness runs the skill:
 
 - Claude Code: `~/.claude/projects/` and `$CLAUDE_CONFIG_DIR/projects/`.
 - Codex: `~/.codex/` and `$CODEX_HOME`, including `archived_sessions/`.
 - Pi: `~/.pi/agent/` and `$PI_CODING_AGENT_DIR`.
+- Antigravity CLI: `~/.gemini/antigravity-cli/`, `$ANTIGRAVITY_HOME`, and
+  `$ANTIGRAVITY_EXECUTABLE_DATA_DIR`, reading
+  `brain/<cid>/.system_generated/logs/transcript_full.jsonl` (falling back to
+  `transcript.jsonl`; overlapping `chunks/` slices are never scanned) with
+  read-only workspace/subagent metadata from `conversation_summaries.db` and
+  `history.jsonl`. Only JSONL transcripts (Antigravity CLI) are supported;
+  Antigravity IDE/Desktop encrypted binary `.pb` conversations under
+  `~/.gemini/antigravity/conversations/` are not supported.
 - Cindy: `codex-home/`, legacy `claude-home/projects/`, and
   `pi-agent-home/` under Cindy's application-data directories. Current Cindy
   Claude Code sessions use the normal Claude config directory. Pi's durable
@@ -43,10 +51,11 @@ Ordinary delegated agents remain included, but inherited prompts and parent
 instructions earn no user time. Cindy's UI-language note is removed while
 preserving the user's request and its contribution to the summary.
 
-`--root`, `--codex-root`, and `--pi-root` each replace discovery for that format
-and can be repeated to combine explicit roots. `--cindy-root` overrides Cindy's
-directory discovery for custom installations. `--no-cindy` disables automatic
-Cindy discovery; explicitly configured agent environment homes still apply.
+`--root`, `--codex-root`, `--pi-root`, and `--antigravity-root` each replace
+discovery for that format and can be repeated to combine explicit roots.
+`--cindy-root` overrides Cindy's directory discovery for custom installations.
+`--no-cindy` disables automatic Cindy discovery; explicitly configured agent
+environment homes still apply.
 Copies of a session across discovered homes or archives count once, using the
 most complete file. Existing cached history is preserved, including pruned files.
 
@@ -167,8 +176,9 @@ are worth knowing before you quote a number from it:
   third-party model routed through Codex) shows as `[NO PRICE!]` and is left out
   of the total rather than counted as free.
 - **Reports show the source directly.** HTML and Excel model tables use the
-  recorded runtime (Claude Code, Codex or Pi); the console keeps the model id
-  visible. Older payloads without runtime metadata use model-name inference.
+  recorded runtime (Claude Code, Codex, Pi or Antigravity); the console keeps
+  the model id visible. Older payloads without runtime metadata use model-name
+  inference.
 
 Codex can run multiple tasks or delegated child agents concurrently. Each
 matching rollout is a separate timeline: agent "sum" adds the timelines while
@@ -366,8 +376,8 @@ inside it do not disagree.
 | `--html PATH` | standalone HTML report |
 | `--rate N` / `--currency X` | invoice rate and currency |
 | `--lang en\|zh` | output language (default `zh`; see **Language** above) |
-| `--source claude\|codex\|pi\|auto` | which history format to read (default `auto` = all, including Cindy) |
-| `--root PATH` / `--codex-root PATH` / `--pi-root PATH` | replace discovery for that format; repeat to combine roots |
+| `--source claude\|codex\|pi\|antigravity\|auto` | which history format to read (default `auto` = all, including Cindy) |
+| `--root PATH` / `--codex-root PATH` / `--pi-root PATH` / `--antigravity-root PATH` | replace discovery for that format; repeat to combine roots |
 | `--cindy-root PATH` / `--no-cindy` | custom Cindy user-data roots / disable automatic Cindy discovery |
 | `--include-background` | include automatic title and approval-check work, without user typing time |
 | `--no-manual` | leave out the hand-logged work in `manual.jsonl` |

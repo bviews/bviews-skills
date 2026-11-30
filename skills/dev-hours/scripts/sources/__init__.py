@@ -8,7 +8,7 @@ normalises it into the single record shape the rest of dev-hours consumes:
 
 A source module exposes:
 
-    NAME            'claude' | 'codex' | 'pi'
+    NAME            'claude' | 'codex' | 'pi' | 'antigravity'
     PARSE_VERSION   bumped when parse() changes meaning, so cached records
                     from an older version are recomputed
     DEFAULT_ROOT    where that agent keeps its history

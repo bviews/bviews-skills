@@ -230,7 +230,8 @@ class AutomaticDiscoveryTest(Fixture):
             appdata = Path(self.tmp.name) / 'config'
         self.cindy = appdata / 'CindyGlobal'
         self.env = {k: v for k, v in os.environ.items() if k not in (
-            'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDT_USER_DATA_DIR')}
+            'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR',
+            'ANTIGRAVITY_HOME', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'XDT_USER_DATA_DIR')}
         self.env.update(HOME=str(self.home), APPDATA=str(Path(self.tmp.name) / 'appdata'),
                         XDG_CONFIG_HOME=str(Path(self.tmp.name) / 'config'),
                         DEV_HOURS_NO_PRICING='1', DEV_HOURS_CONFIG=str(self.home / 'none.json'))
