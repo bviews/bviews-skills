@@ -1024,6 +1024,94 @@ class AntigravitySourceTest(Fixture):
         self.assertAlmostEqual(day_multi['alpha']['agent_hours'], 3 / 60, places=2)
         self.assertEqual(day_multi['alpha']['models']['gemini-2.5-pro-high']['input'], 1500)
 
+    def test_no_db_arbitrary_named_external_worktree_and_cross_drive_relpath(self):
+        def init_repo(repo):
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(['git', '-C', repo, '-c', 'user.name=Test',
+                            '-c', 'user.email=test@example.com', 'commit',
+                            '--allow-empty', '-qm', 'initial'], check=True)
+
+        def add_wt(repo, wt, branch):
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            subprocess.run(['git', '-C', repo, 'worktree', 'add', '-qb', branch, wt],
+                           check=True, capture_output=True)
+
+        # 1) Single-repo root + arbitrarily named external worktree (no substring overlap) with NO DB/history.
+        main_repo = os.path.join(self.tmp.name, 'main-repo')
+        wt_arbitrary = os.path.join(self.tmp.name, 'wt-arbitrary')
+        other_repo = os.path.join(self.tmp.name, 'unrelated-repo')
+        other_wt = os.path.join(self.tmp.name, 'wt-unrelated')
+        init_repo(main_repo)
+        add_wt(main_repo, wt_arbitrary, 'feat/arbitrary')
+        init_repo(other_repo)
+        add_wt(other_repo, other_wt, 'feat/other')
+        wt_sub = os.path.join(wt_arbitrary, 'pkg')
+        os.makedirs(wt_sub, exist_ok=True)
+
+        self.assertEqual(
+            [os.path.realpath(p) for p in projects.linked_worktree_dirs(main_repo)],
+            [os.path.realpath(wt_arbitrary)],
+        )
+
+        agy_nodb = os.path.join(self.tmp.name, 'agy-nodb')
+        t_arb = self.agy_transcript('ef010000-0000-0000-0000-000000000001', [
+            agy_user(ts(), 'edit arbitrary external worktree without DB', step=0),
+            agy_planner(ts(minutes=2), step=1, inp=1200, cread=0, out=120, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(wt_sub, 'mod.py')}},
+            ]),
+        ], root=agy_nodb)
+        t_other = self.agy_transcript('ef010000-0000-0000-0000-000000000002', [
+            agy_user(ts(hours=1), 'edit unrelated worktree', step=0),
+            agy_planner(ts(hours=1, minutes=2), step=1, inp=9999, cread=0, out=999, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(other_wt, 'x.py')}},
+            ]),
+        ], root=agy_nodb)
+
+        prefix = agy_src.claude.prefix_for(main_repo)
+        found = {path: proj for path, proj, _ in agy_src.iter_sessions(agy_nodb, main_repo, prefix)}
+        self.assertEqual(found, {t_arb: '(root)'})
+        self.assertNotIn(t_other, found)
+
+        # 2) Multi-repo workspace + arbitrarily named external sub-repo worktree with NO DB/history.
+        alpha = os.path.join(self.workspace, 'alpha')
+        custom_wt = os.path.join(self.tmp.name, 'elsewhere', 'custom-wt')
+        init_repo(alpha)
+        add_wt(alpha, custom_wt, 'feat/custom')
+        self.assertEqual(
+            [os.path.realpath(p) for p in projects.linked_worktree_dirs(self.workspace)],
+            [os.path.realpath(custom_wt)],
+        )
+
+        agy_multi_nodb = os.path.join(self.tmp.name, 'agy-multi-nodb')
+        t_custom = self.agy_transcript('ef020000-0000-0000-0000-000000000001', [
+            agy_user(ts(), 'work in custom external subrepo worktree', step=0),
+            agy_planner(ts(minutes=3), step=1, inp=1800, cread=0, out=180, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(custom_wt, 'svc.py')}},
+            ]),
+        ], root=agy_multi_nodb)
+        ws_prefix = agy_src.claude.prefix_for(self.workspace)
+        found_multi = {path: proj
+                       for path, proj, _ in agy_src.iter_sessions(agy_multi_nodb, self.workspace, ws_prefix)}
+        self.assertEqual(found_multi, {t_custom: 'alpha'})
+
+        # 3) Windows cross-drive os.path.relpath ValueError in _project_for must not raise:
+        #    - when only the worktree path is on another drive, owner lookup still matches (root);
+        #    - when both path and owner are on another drive, returns None safely.
+        real_relpath = os.path.relpath
+        wt_arb_real = os.path.realpath(wt_arbitrary)
+
+        def cross_drive_for_wt(path, start=os.curdir):
+            if os.path.realpath(path) == wt_arb_real:
+                raise ValueError("path is on mount 'D:', start on mount 'C:'")
+            return real_relpath(path, start)
+
+        with mock.patch('os.path.relpath', side_effect=cross_drive_for_wt):
+            self.assertEqual(agy_src._project_for(wt_arbitrary, main_repo, prefix, {}), '(root)')
+
+        with mock.patch('os.path.relpath',
+                        side_effect=ValueError("path is on mount 'D:', start on mount 'C:'")):
+            self.assertIsNone(agy_src._project_for(other_wt, main_repo, prefix, {}))
+
 
 class AntigravityDiscoveryTest(Fixture):
     def setUp(self):

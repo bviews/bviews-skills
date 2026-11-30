@@ -409,11 +409,21 @@ def _transcript_path(cid_dir):
     return None
 
 
-def work_dirs(path, root_dir):
+def _work_dir_needles(root_dir):
+    from projects import linked_worktree_dirs
+    needles = set()
+    for d in chain((root_dir,), linked_worktree_dirs(root_dir)):
+        for cand in (os.path.normpath(d), os.path.realpath(d)):
+            base = os.path.basename(cand)
+            if base:
+                needles.add(base)
+    return needles
+
+
+def work_dirs(path, root_dir, needles=None):
     """Explicit tool-call directory hints inside a transcript matching root_dir."""
-    needles = {os.path.basename(os.path.normpath(root_dir)),
-               os.path.basename(os.path.realpath(root_dir))}
-    needles = {n for n in needles if n}
+    if needles is None:
+        needles = _work_dir_needles(root_dir)
     try:
         with open(path, errors='replace') as f:
             for line in f:
@@ -436,9 +446,16 @@ def work_dirs(path, root_dir):
         return
 
 
+def _safe_project_for(path, root_dir, prefix):
+    try:
+        return codex.project_for(path, root_dir, prefix)
+    except ValueError:
+        return None
+
+
 def _project_for(d, root_dir, prefix, owner_cache):
     """Project name for `d` in `root_dir`, following external linked git worktrees."""
-    project = codex.project_for(d, root_dir, prefix)
+    project = _safe_project_for(d, root_dir, prefix)
     if project is not None:
         return project
     if not isinstance(d, str) or not os.path.isabs(d):
@@ -447,7 +464,7 @@ def _project_for(d, root_dir, prefix, owner_cache):
         from projects import enclosing_worktree_owner
         owner_cache[d] = enclosing_worktree_owner(d)
     owner = owner_cache[d]
-    return codex.project_for(owner, root_dir, prefix) if owner else None
+    return _safe_project_for(owner, root_dir, prefix) if owner else None
 
 
 def iter_sessions(root, root_dir, prefix):
@@ -459,6 +476,7 @@ def iter_sessions(root, root_dir, prefix):
         entries = sorted(os.listdir(brain_dir))
     except OSError:
         return
+    needles = _work_dir_needles(root_dir)
     owner_cache = {}
     for cid in entries:
         cid_dir = os.path.join(brain_dir, cid)
@@ -468,7 +486,7 @@ def iter_sessions(root, root_dir, prefix):
         if not tpath:
             continue
         meta = _session_meta(root, cid)
-        for d in chain(meta['workspaces'], work_dirs(tpath, root_dir)):
+        for d in chain(meta['workspaces'], work_dirs(tpath, root_dir, needles=needles)):
             project = _project_for(d, root_dir, prefix, owner_cache)
             if project is not None:
                 is_sub = meta['is_subagent'] or _is_jsonl_subagent(tpath)

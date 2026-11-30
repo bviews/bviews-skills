@@ -153,6 +153,40 @@ class ProjectAttributionTest(Fixture):
         self.assertEqual(day['alpha']['models']['gpt-5']['requests'], 1)
         self.assertAlmostEqual(res['outside_hours'], 4 / 60, places=2)
 
+    def test_cross_drive_relpath_valueerror_routes_to_outside(self):
+        # 1) Single-repo root: Windows cross-drive relpath ValueError must route to _outside,
+        #    so an external linked worktree resolves to (root) and an unrelated repo resolves to OUTSIDE.
+        _init_git_repo(self.workspace)
+        wt = os.path.join(self.tmp.name, 'wt-other-drive')
+        _add_worktree(self.workspace, wt, 'cross-drive')
+        other = os.path.join(self.tmp.name, 'other-drive-repo')
+        _init_git_repo(other)
+
+        resolver = projects.ProjectResolver(self.workspace, prefix_for(self.workspace))
+        with unittest.mock.patch('os.path.relpath',
+                                 side_effect=ValueError("path is on mount 'D:', start on mount 'C:'")):
+            self.assertEqual(resolver(wt), projects.ROOT_PROJECT)
+            self.assertEqual(resolver(other), projects.OUTSIDE)
+
+        # 2) Multi-repo workspace: cross-drive worktree whose owning sub-repo is on the workspace drive.
+        ws = os.path.join(self.tmp.name, 'ws-c')
+        alpha = os.path.join(ws, 'alpha')
+        _init_git_repo(alpha)
+        alpha_wt = os.path.join(self.tmp.name, 'd-drive', 'alpha-wt')
+        _add_worktree(alpha, alpha_wt, 'cross-drive-alpha')
+
+        real_relpath = os.path.relpath
+        alpha_wt_real = os.path.realpath(alpha_wt)
+
+        def fake_relpath(path, start=os.curdir):
+            if os.path.realpath(path) == alpha_wt_real:
+                raise ValueError("path is on mount 'D:', start on mount 'C:'")
+            return real_relpath(path, start)
+
+        ws_resolver = projects.ProjectResolver(ws, prefix_for(ws))
+        with unittest.mock.patch('os.path.relpath', side_effect=fake_relpath):
+            self.assertEqual(ws_resolver(alpha_wt), 'alpha')
+
     def test_recorded_directories_do_not_create_projects_from_code(self):
         repo = os.path.join(self.workspace, 'api')
         os.makedirs(os.path.join(repo, '.git'))

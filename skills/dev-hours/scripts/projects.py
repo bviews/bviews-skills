@@ -125,6 +125,68 @@ def enclosing_worktree_owner(path):
         cur = parent
 
 
+def _repo_worktrees(repo_dir):
+    """Existing linked worktree directories registered under `repo_dir/.git/worktrees`."""
+    wt_root = os.path.join(repo_dir, '.git', 'worktrees')
+    if not os.path.isdir(wt_root):
+        return []
+    out = []
+    try:
+        entries = sorted(os.scandir(wt_root), key=lambda e: e.name)
+    except OSError:
+        return []
+    for e in entries:
+        if not e.is_dir(follow_symlinks=False):
+            continue
+        try:
+            with open(os.path.join(e.path, 'gitdir'), errors='replace') as f:
+                target = f.read().strip()
+        except OSError:
+            continue
+        if not target:
+            continue
+        dotgit = os.path.normpath(os.path.join(e.path, target))
+        if os.path.basename(dotgit) == '.git':
+            wt_dir = os.path.dirname(dotgit)
+            if os.path.isdir(wt_dir):
+                out.append(wt_dir)
+    return out
+
+
+def linked_worktree_dirs(root_dir, depth=2):
+    """Existing linked git worktree directories owned by `root_dir` or its sub-repos."""
+    if not root_dir or not os.path.isdir(root_dir):
+        return []
+    found, seen = [], set()
+
+    def add_repo(repo_dir):
+        for wt in _repo_worktrees(repo_dir):
+            key = os.path.normcase(os.path.realpath(wt))
+            if key not in seen:
+                seen.add(key)
+                found.append(wt)
+
+    if os.path.exists(os.path.join(root_dir, '.git')):
+        add_repo(root_dir)
+        return found
+
+    def walk(path, remaining):
+        try:
+            entries = sorted(os.scandir(path), key=lambda e: e.name)
+        except OSError:
+            return
+        for e in entries:
+            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
+                continue
+            if os.path.exists(os.path.join(e.path, '.git')):
+                add_repo(e.path)
+            elif remaining > 1:
+                walk(e.path, remaining - 1)
+
+    walk(root_dir, depth)
+    return found
+
+
 class ProjectResolver:
     """Directory -> the project inside `root_dir` it belongs to, or None.
 
@@ -181,9 +243,12 @@ class ProjectResolver:
     def _resolve(self, dirpath):
         try:
             real = os.path.realpath(dirpath)
-            rel = os.path.relpath(real, self.real)
-        except (OSError, ValueError):
+        except OSError:
             return None
+        try:
+            rel = os.path.relpath(real, self.real)
+        except ValueError:
+            return self._outside(real)
         if rel == os.curdir:
             return None      # the workspace root itself is not a sub-project
         if os.path.isabs(rel) or rel == os.pardir or rel.startswith(os.pardir + os.sep):
