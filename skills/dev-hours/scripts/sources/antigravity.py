@@ -20,11 +20,13 @@ fallback when metadata files are absent.
 Token semantics: `PLANNER_RESPONSE.input_tokens` already excludes
 `cache_read_tokens` (same convention as Claude Code; do not subtract).
 """
+from itertools import chain
 import json
 import os
+from pathlib import Path, PurePath
 import re
 import sqlite3
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from . import claude, codex
 from .text import is_background_prompt, strip_host_text
@@ -79,6 +81,19 @@ def _uri_to_path(uri):
     return uri if os.path.isabs(uri) else None
 
 
+def _dedup_paths(paths):
+    """Deduplicate workspace paths by resolved real path while keeping first spelling."""
+    out, seen = [], set()
+    for p in paths:
+        if not isinstance(p, str) or not p:
+            continue
+        key = os.path.normcase(os.path.realpath(p))
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 def _parse_workspace_uris(raw):
     if not raw:
         return []
@@ -92,13 +107,7 @@ def _parse_workspace_uris(raw):
         items = decoded if isinstance(decoded, list) else [decoded]
     else:
         return []
-    out, seen = [], set()
-    for item in items:
-        p = _uri_to_path(item)
-        if p and p not in seen:
-            seen.add(p)
-            out.append(p)
-    return out
+    return _dedup_paths(_uri_to_path(item) for item in items)
 
 
 def _stat_sig(path, include_wal=False):
@@ -106,29 +115,37 @@ def _stat_sig(path, include_wal=False):
         st = os.stat(path)
     except OSError:
         return None
-    sig = [st.st_mtime, st.st_size]
+    sig = [st.st_mtime_ns, st.st_size]
     if include_wal:
         try:
             wst = os.stat(path + '-wal')
-            sig.extend([wst.st_mtime, wst.st_size])
+            sig.extend([wst.st_mtime_ns, wst.st_size])
         except OSError:
             sig.extend([None, None])
     return tuple(sig)
 
 
+def _sqlite_readonly_uris(db_path):
+    """Build SQLite read-only file URIs compatible with POSIX and Windows paths."""
+    base = (db_path.as_uri() if isinstance(db_path, PurePath)
+            else Path(os.path.abspath(db_path)).as_uri())
+    return (f'{base}?mode=ro', f'{base}?mode=ro&immutable=1')
+
+
 def _query_summaries_db(db_path):
-    """Read conversation metadata from conversation_summaries.db without creating or modifying it."""
-    quoted = quote(os.path.abspath(db_path), safe='/')
-    uris = (f'file:{quoted}?mode=ro', f'file:{quoted}?mode=ro&immutable=1')
-    last_err = None
-    for uri in uris:
+    """Read conversation metadata from conversation_summaries.db without creating or modifying it.
+
+    Returns `(meta, ok)`. When reading fails (e.g. transient lock) or an immutable
+    fallback skips a non-empty `-wal`, `ok` is False so callers do not cache stale data.
+    """
+    for idx, uri in enumerate(_sqlite_readonly_uris(db_path)):
         conn = None
         try:
-            conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
             cur = conn.cursor()
             cols = {row[1] for row in cur.execute('PRAGMA table_info(conversation_summaries)')}
             if 'conversation_id' not in cols:
-                return {}
+                return {}, False
             wanted = [c for c in ('conversation_id', 'workspace_uris',
                                   'parent_conversation_id', 'nesting_depth', 'agent_name')
                       if c in cols]
@@ -152,17 +169,22 @@ def _query_summaries_db(db_path):
                     'workspaces': _parse_workspace_uris(rec.get('workspace_uris')),
                     'is_subagent': bool(parent or depth > 0 or agent),
                 }
-            return meta
-        except (sqlite3.Error, OSError) as err:
-            last_err = err
+            wal_pending = False
+            if idx > 0:
+                try:
+                    wal_pending = os.path.getsize(db_path + '-wal') > 0
+                except OSError:
+                    wal_pending = False
+            return meta, not wal_pending
+        except (sqlite3.Error, OSError):
+            continue
         finally:
             if conn is not None:
                 try:
                     conn.close()
                 except sqlite3.Error:
                     pass
-    _ = last_err
-    return {}
+    return {}, False
 
 
 def _load_db_meta(root):
@@ -170,6 +192,7 @@ def _load_db_meta(root):
         return {}
     db_path = os.path.join(root, 'conversation_summaries.db')
     if not os.path.isfile(db_path):
+        _DB_CACHE.pop(db_path, None)
         return {}
     sig = _stat_sig(db_path, include_wal=True)
     if sig is None:
@@ -177,8 +200,9 @@ def _load_db_meta(root):
     cached = _DB_CACHE.get(db_path)
     if cached and cached[0] == sig:
         return cached[1]
-    meta = _query_summaries_db(db_path)
-    _DB_CACHE[db_path] = (sig, meta)
+    meta, ok = _query_summaries_db(db_path)
+    if ok:
+        _DB_CACHE[db_path] = (sig, meta)
     return meta
 
 
@@ -187,6 +211,7 @@ def _load_history_meta(root):
         return {}
     hist_path = os.path.join(root, 'history.jsonl')
     if not os.path.isfile(hist_path):
+        _HISTORY_CACHE.pop(hist_path, None)
         return {}
     sig = _stat_sig(hist_path)
     if sig is None:
@@ -211,7 +236,7 @@ def _load_history_meta(root):
                     if ws not in bucket:
                         bucket.append(ws)
     except OSError:
-        mapping = {}
+        return {}
     _HISTORY_CACHE[hist_path] = (sig, mapping)
     return mapping
 
@@ -219,14 +244,18 @@ def _load_history_meta(root):
 def _session_meta(root, cid):
     db_entry = _load_db_meta(root).get(cid) or {}
     hist_ws = _load_history_meta(root).get(cid) or []
-    workspaces = list(db_entry.get('workspaces') or ())
-    for ws in hist_ws:
-        if ws not in workspaces:
-            workspaces.append(ws)
+    workspaces = _dedup_paths(chain(db_entry.get('workspaces') or (), hist_ws))
     return {
         'workspaces': workspaces,
         'is_subagent': bool(db_entry.get('is_subagent')),
     }
+
+
+def cache_sig(path, is_subagent=False):
+    """External metadata fingerprint so events-cache.json invalidates on DB/history updates."""
+    cid = conversation_id_for(path)
+    meta = _session_meta(_root_for_transcript(path), cid)
+    return [bool(is_subagent) or meta['is_subagent'], meta['workspaces']]
 
 
 def tool_dir(item):
@@ -285,12 +314,30 @@ def _extract_user_text(raw):
     return strip_host_text(text)
 
 
-def human_text(raw):
-    """Hand-typed user text from a USER_INPUT event, or None if empty/background."""
-    text = _extract_user_text(raw)
-    if not text or is_background_prompt(text):
-        return None
-    return ' '.join(text.split()) or None
+def _is_jsonl_subagent(path):
+    """Fallback subagent detection when DB metadata is absent or unmarked.
+
+    A non-empty transcript whose first event is not USER_INPUT and contains no
+    USER_INPUT event is a subagent session.
+    """
+    saw_event = False
+    try:
+        with open(path, errors='replace') as f:
+            for line in f:
+                if saw_event and 'USER_INPUT' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                saw_event = True
+                if ev.get('type') == 'USER_INPUT':
+                    return False
+    except OSError:
+        return False
+    return saw_event
 
 
 def _transcript_path(cid_dir):
@@ -346,18 +393,12 @@ def iter_sessions(root, root_dir, prefix):
         if not tpath:
             continue
         meta = _session_meta(root, cid)
-        project = None
-        for ws in meta['workspaces']:
-            project = codex.project_for(ws, root_dir, prefix)
+        for d in chain(meta['workspaces'], work_dirs(tpath, root_dir)):
+            project = codex.project_for(d, root_dir, prefix)
             if project is not None:
+                is_sub = meta['is_subagent'] or _is_jsonl_subagent(tpath)
+                yield tpath, project, is_sub
                 break
-        if project is None:
-            for d in work_dirs(tpath, root_dir):
-                project = codex.project_for(d, root_dir, prefix)
-                if project is not None:
-                    break
-        if project is not None:
-            yield tpath, project, meta['is_subagent']
 
 
 def parse(path, is_subagent=False):
@@ -377,7 +418,11 @@ def parse(path, is_subagent=False):
     cid = conversation_id_for(path)
     meta = _session_meta(_root_for_transcript(path), cid)
     subagent = bool(is_subagent) or meta['is_subagent']
-    session_cwd = meta['workspaces'][0] if meta['workspaces'] else None
+    workspaces = meta['workspaces']
+    # Only pin a session-wide cwd when there is one unique workspace; with
+    # multiple workspaces leave event cwd unset so tool hints win and pure Q&A
+    # falls back to the matched project instead of an unrelated workspaces[0].
+    session_cwd = workspaces[0] if len(workspaces) == 1 else None
     cwd_idx = dir_idx(session_cwd)
 
     with open(path, errors='replace') as f:

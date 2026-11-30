@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 from urllib.parse import quote
 
@@ -489,6 +489,186 @@ class AntigravitySourceTest(Fixture):
         self.assertEqual(moved['days'], before)
         self.assertEqual(moved['archived_sessions'], 0)
 
+    def test_multi_workspace_with_outside_first_preserves_hours_and_tokens(self):
+        api = os.path.join(self.workspace, 'api')
+        web = os.path.join(self.workspace, 'web')
+        outside_repo = os.path.join(self.tmp.name, 'external-repo')
+        for r in (api, web, outside_repo):
+            os.makedirs(os.path.join(r, '.git'))
+
+        # 1) Pure Q&A session whose workspaces[0] is an external git repo.
+        cid_qa = 'aaaa1111-0000-0000-0000-000000000001'
+        # 2) Tool-using session whose workspaces[0] is an external git repo.
+        cid_tool = 'aaaa1111-0000-0000-0000-000000000002'
+        # 3) Symlink alias pointing to the same api repo collapses to 1 unique workspace.
+        api_link = os.path.join(self.tmp.name, 'api-link')
+        os.symlink(api, api_link)
+        cid_alias = 'aaaa1111-0000-0000-0000-000000000003'
+
+        init_summaries_db(self.agy, [
+            {'cid': cid_qa, 'workspaces': [outside_repo, api]},
+            {'cid': cid_tool, 'workspaces': [outside_repo, api]},
+            {'cid': cid_alias, 'workspaces': [api_link, api]},
+        ])
+        self.agy_transcript(cid_qa, [
+            agy_user(ts(), 'explain api routing', step=0),
+            agy_planner(ts(minutes=3), step=1, inp=1200, cread=4000, out=300),
+        ])
+        self.agy_transcript(cid_tool, [
+            agy_user(ts(hours=1), 'update api and web', step=0),
+            agy_planner(ts(hours=1, minutes=2), step=1, inp=800, cread=2000, out=150, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(api, 'routes.py')}},
+            ]),
+            agy_planner(ts(hours=1, minutes=4), step=2, inp=500, cread=1000, out=100, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(web, 'view.ts')}},
+            ]),
+        ])
+        t_alias = self.agy_transcript(cid_alias, [
+            agy_user(ts(hours=2), 'check alias', step=0),
+            agy_planner(ts(hours=2, minutes=1), step=1, inp=100, cread=0, out=50),
+        ])
+
+        # Symlink alias dedups to 1 workspace, so parse() records it as session_cwd.
+        parsed_alias = agy_src.parse(t_alias)
+        self.assertEqual(len(parsed_alias['dirs']), 1)
+        self.assertEqual(os.path.realpath(parsed_alias['dirs'][0]), os.path.realpath(api))
+
+        d = self.run_agy()
+        self.assertEqual(d['outside_hours'], 0)
+        day = d['days']['2026-03-02']
+        self.assertEqual(set(day), {'api', 'web'})
+        # api: cid_qa (3m) + cid_tool api stretch (2m) + cid_alias (1m) = 6m
+        self.assertAlmostEqual(day['api']['agent_hours'], 6 / 60, places=2)
+        self.assertEqual(day['api']['models']['gemini-2.5-pro-high']['input'], 1200 + 800 + 100)
+        self.assertEqual(day['api']['models']['gemini-2.5-pro-high']['cache_read'], 4000 + 2000)
+        self.assertIn('explain api routing', day['api']['prompts'])
+        # web: cid_tool web stretch (2m)
+        self.assertAlmostEqual(day['web']['agent_hours'], 2 / 60, places=2)
+        self.assertEqual(day['web']['models']['gemini-2.5-pro-high']['input'], 500)
+
+    def test_sqlite_readonly_uri_construction_posix_special_chars_and_windows(self):
+        # POSIX path containing spaces and URI-reserved characters (#, ?, %).
+        special_root = os.path.join(self.tmp.name, 'agy dir #1?q=100%')
+        cid = 'bbbb1111-0000-0000-0000-000000000001'
+        db_path = init_summaries_db(special_root, [{'cid': cid, 'workspaces': [self.workspace]}])
+        uris = agy_src._sqlite_readonly_uris(db_path)
+        self.assertTrue(uris[0].startswith('file:///'))
+        self.assertTrue(uris[0].endswith('?mode=ro'))
+        self.assertTrue(uris[1].endswith('?mode=ro&immutable=1'))
+        meta, ok = agy_src._query_summaries_db(db_path)
+        self.assertTrue(ok)
+        self.assertEqual(meta[cid]['workspaces'], [self.workspace])
+
+        # Windows drive path must keep C:/ intact (never C%3A%5C).
+        win_path = PureWindowsPath(r'C:\Users\Alice Smith\.gemini\antigravity-cli\conversation_summaries.db')
+        win_uris = agy_src._sqlite_readonly_uris(win_path)
+        self.assertEqual(
+            win_uris[0],
+            'file:///C:/Users/Alice%20Smith/.gemini/antigravity-cli/conversation_summaries.db?mode=ro',
+        )
+        self.assertEqual(
+            win_uris[1],
+            'file:///C:/Users/Alice%20Smith/.gemini/antigravity-cli/conversation_summaries.db?mode=ro&immutable=1',
+        )
+
+    def test_db_transient_lock_not_cached_and_events_cache_invalidates_on_db_update(self):
+        api = os.path.join(self.workspace, 'api')
+        os.makedirs(os.path.join(api, '.git'))
+
+        # 1) Process-level _DB_CACHE must not cache transient read failures.
+        cid_lock = 'cccc1111-0000-0000-0000-000000000001'
+        init_summaries_db(self.agy, [{'cid': cid_lock, 'workspaces': [api]}], wal=True)
+        real_query = agy_src._query_summaries_db
+        with mock.patch.object(agy_src, '_query_summaries_db', return_value=({}, False)):
+            self.assertEqual(agy_src._load_db_meta(self.agy), {})
+        # Next call after lock clears must retry and load real data.
+        with mock.patch.object(agy_src, '_query_summaries_db', side_effect=real_query):
+            loaded = agy_src._load_db_meta(self.agy)
+            self.assertIn(cid_lock, loaded)
+
+        # 2) WAL updates without touching transcript invalidate both _DB_CACHE and events-cache.json.
+        cid_ws = 'cccc1111-0000-0000-0000-000000000002'
+        cid_sub = 'cccc1111-0000-0000-0000-000000000003'
+        init_summaries_db(self.agy, [
+            {'cid': cid_ws, 'workspaces': [self.workspace]},
+            {'cid': cid_sub, 'workspaces': [self.workspace]},
+        ], wal=True)
+        self.agy_transcript(cid_ws, [
+            agy_user(ts(), 'workspace moves later', step=0),
+            agy_planner(ts(minutes=2), step=1),
+        ])
+        self.agy_transcript(cid_sub, [
+            agy_user(ts(hours=1), 'marked subagent later', step=0),
+            agy_planner(ts(hours=1, minutes=2), step=1),
+        ])
+
+        # First run populates events-cache.json with initial DB metadata.
+        first = self.run_agy()['days']['2026-03-02']
+        self.assertEqual(set(first), {'(root)'})
+        self.assertEqual(first['(root)']['prompts'], ['workspace moves later', 'marked subagent later'])
+
+        # Update DB in WAL mode (transcripts are untouched):
+        # - cid_ws workspace changes from root to api
+        # - cid_sub is marked as a subagent
+        db_path = os.path.join(self.agy, 'conversation_summaries.db')
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute('PRAGMA wal_autocheckpoint=0')
+            conn.execute(
+                'UPDATE conversation_summaries SET workspace_uris=? WHERE conversation_id=?',
+                (json.dumps([file_uri(api)]), cid_ws),
+            )
+            conn.execute(
+                'UPDATE conversation_summaries SET parent_conversation_id=?, nesting_depth=1 '
+                'WHERE conversation_id=?',
+                (cid_ws, cid_sub),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Process-level _load_db_meta sees the WAL change immediately.
+        refreshed = agy_src._load_db_meta(self.agy)
+        self.assertEqual(refreshed[cid_ws]['workspaces'], [api])
+        self.assertTrue(refreshed[cid_sub]['is_subagent'])
+
+        # Second CLI run (with cache enabled!) must auto-invalidate and reparse.
+        second = self.run_agy()['days']['2026-03-02']
+        self.assertEqual(set(second), {'(root)', 'api'})
+        self.assertEqual(second['api']['prompts'], ['workspace moves later'])
+        self.assertAlmostEqual(second['api']['agent_hours'], 2 / 60, places=2)
+        # cid_sub is now a subagent: keeps agent hours, drops user prompt/hours.
+        self.assertEqual(second['(root)']['prompts'], [])
+        self.assertEqual(second['(root)']['user_hours'], 0)
+        self.assertAlmostEqual(second['(root)']['agent_hours'], 2 / 60, places=2)
+
+    def test_iter_sessions_jsonl_subagent_fallback_without_db(self):
+        # No conversation_summaries.db at all.
+        cid_sub = 'dddd1111-0000-0000-0000-000000000001'
+        cid_main = 'dddd1111-0000-0000-0000-000000000002'
+        cid_empty = 'dddd1111-0000-0000-0000-000000000003'
+        t_sub = self.agy_transcript(cid_sub, [
+            agy_system(ts(), 'delegated worker task', step=0),
+            agy_planner(ts(minutes=2), step=1, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(self.workspace, 'sub.py')}},
+            ]),
+        ])
+        t_main = self.agy_transcript(cid_main, [
+            agy_user(ts(hours=1), 'normal user prompt', step=0),
+            agy_planner(ts(hours=1, minutes=2), step=1, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(self.workspace, 'main.py')}},
+            ]),
+        ])
+        t_empty = self.agy_transcript(cid_empty, [])
+
+        prefix = agy_src.claude.prefix_for(self.workspace)
+        found = {path: (proj, is_sub)
+                 for path, proj, is_sub in agy_src.iter_sessions(self.agy, self.workspace, prefix)}
+        self.assertEqual(found[t_sub], ('(root)', True))
+        self.assertEqual(found[t_main], ('(root)', False))
+        self.assertNotIn(t_empty, found)
+        self.assertFalse(agy_src._is_jsonl_subagent(t_empty))
+
 
 class AntigravityDiscoveryTest(Fixture):
     def setUp(self):
@@ -580,9 +760,12 @@ class AntigravityPricingAndReportTest(unittest.TestCase):
         for suffix in ('-high', '-medium', '-low', '-minimal', '-xhigh'):
             self.assertEqual(dh.resolve_price(pricing, 'gemini-2.5-pro' + suffix), p_pro, suffix)
         self.assertEqual(dh.resolve_price(pricing, 'gemini/gemini-2.5-pro-high'), p_pro)
+        self.assertEqual(dh.resolve_price(pricing, 'gemini/gemini-2.5-flash-low'), p_flash)
 
-        # Unlisted internal / preview codenames must strictly stay unpriced (None -> [NO PRICE!]).
-        for unknown in ('gemini-4-neon-high', 'gemini-4-hydrogen-tiered-high',
+        # Stripping an effort suffix must NOT fall back to substring guessing, and
+        # unlisted internal / preview codenames must strictly stay unpriced (None -> [NO PRICE!]).
+        for unknown in ('gemini-2.5-high', 'gemini-high', 'pro-high',
+                        'gemini-4-neon-high', 'gemini-4-hydrogen-tiered-high',
                         'gemini-4-neon', 'high'):
             self.assertIsNone(dh.resolve_price(pricing, unknown), unknown)
 

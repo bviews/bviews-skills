@@ -205,7 +205,7 @@ def resolve_price(pricing, model):
     if not pricing or not model:
         return None
 
-    def lookup(name):
+    def lookup(name, allow_substring=True):
         if not name:
             return None
         for k in (name, f'anthropic.{name}', f'anthropic/{name}', f'claude-{name}',
@@ -217,7 +217,7 @@ def resolve_price(pricing, model):
         # vendor prefixes); compare on a normalised form before giving up.
         norm = _norm_model(name)
         cands = [k for k in pricing if _norm_model(k) == norm]
-        if not cands:
+        if not cands and allow_substring:
             cands = [k for k in pricing if name in k]
         return pricing[min(cands, key=lambda k: (len(k), k))] if cands else None
 
@@ -230,7 +230,7 @@ def resolve_price(pricing, model):
             base = model[:-len(suffix)]
             leaf = base.split('/')[-1]
             if len(leaf) >= 3:
-                return lookup(base)
+                return lookup(base, allow_substring=False)
     return None
 
 
@@ -520,15 +520,21 @@ def main():
         st = os.stat(jf)
         counted.add(key)
         ent = cache.get(jf)
+        sig_fn = getattr(mod, 'cache_sig', None)
+        meta_sig = sig_fn(jf, is_subagent) if sig_fn else None
         # Reuse only when the file is untouched *and* the cached record came
-        # from this source's current parser.
+        # from this source's current parser (and matching external metadata).
         if (ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
-                and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION):
+                and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION
+                and ent.get('meta_sig') == meta_sig):
             data = ent['data']   # unchanged -> reuse; changed -> reparse and overwrite
         else:
             data = mod.parse(jf, is_subagent)
-            cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
-                         'source': sname, 'project': pname, 'data': data}
+            rec = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
+                   'source': sname, 'project': pname, 'data': data}
+            if meta_sig is not None:
+                rec['meta_sig'] = meta_sig
+            cache[jf] = rec
             cache_dirty = True
         # Keep the owning repository after a worktree and its transcript are pruned.
         session_dirs = data.get('dirs') or []
