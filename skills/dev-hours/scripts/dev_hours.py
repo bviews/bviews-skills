@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure development hours from coding-agent session transcripts.
 
-Reads the JSONL history of Claude Code, Codex and Pi, automatically discovering
+Reads the JSONL history of Claude Code, Codex, Pi and Antigravity CLI, automatically discovering
 standalone and Cindy homes, and reports, per day and per project, how much time was
 actually spent -- plus the token usage and its equivalent API cost. All sources
 are scanned by default and merged per project, so a workspace worked on with
@@ -97,14 +97,15 @@ from config import load_config, resolve_lang, symbol_for  # noqa: E402
 from i18n import t, week_span  # noqa: E402
 from projects import (DEFAULT_MARKERS, OUTSIDE,  # noqa: E402
                       ProjectResolver, fill as fill_projects)
-from sources import claude as claude_src, codex as codex_src, pi as pi_src, manual as manual_src  # noqa: E402
+from sources import (antigravity as antigravity_src, claude as claude_src,  # noqa: E402
+                     codex as codex_src, pi as pi_src, manual as manual_src)
 from sources.discovery import discover_roots  # noqa: E402
 
 # The agent histories. Hand-logged work (sources/manual.py) is not one of
 # these: it has no transcript to scan and no cache to keep, it is read straight
 # from <data-dir>/<workspace>/manual.jsonl further down and folded into the
 # user hours.
-SOURCES = {mod.NAME: mod for mod in (claude_src, codex_src, pi_src)}
+SOURCES = {mod.NAME: mod for mod in (claude_src, codex_src, pi_src, antigravity_src)}
 
 PRICING_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 PRICING_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pricing_cache.json')
@@ -196,21 +197,41 @@ def _norm_model(name):
     return re.sub(r'[.\-_@]', '', name.split('/')[-1]).lower()
 
 
+_EFFORT_SUFFIXES = ('-minimal', '-low', '-medium', '-high', '-xhigh')
+
+
 def resolve_price(pricing, model):
     """Model id -> price entry, or None. Never guesses a price."""
-    if not pricing:
+    if not pricing or not model:
         return None
-    for k in (model, f'anthropic.{model}', f'anthropic/{model}', f'claude-{model}',
-              f'openai/{model}', f'gpt-{model}'):
-        if k in pricing:
-            return pricing[k]
-    # Providers spell the same model differently (gpt-5.2-codex / gpt-5-2-codex,
-    # vendor prefixes); compare on a normalised form before giving up.
-    norm = _norm_model(model)
-    cands = [k for k in pricing if _norm_model(k) == norm]
-    if not cands:
-        cands = [k for k in pricing if model in k]
-    return pricing[min(cands, key=lambda k: (len(k), k))] if cands else None
+
+    def lookup(name):
+        if not name:
+            return None
+        for k in (name, f'anthropic.{name}', f'anthropic/{name}', f'claude-{name}',
+                  f'openai/{name}', f'gpt-{name}',
+                  f'gemini/{name}', f'google/{name}', f'vertex_ai/{name}'):
+            if k in pricing:
+                return pricing[k]
+        # Providers spell the same model differently (gpt-5.2-codex / gpt-5-2-codex,
+        # vendor prefixes); compare on a normalised form before giving up.
+        norm = _norm_model(name)
+        cands = [k for k in pricing if _norm_model(k) == norm]
+        if not cands:
+            cands = [k for k in pricing if name in k]
+        return pricing[min(cands, key=lambda k: (len(k), k))] if cands else None
+
+    hit = lookup(model)
+    if hit is not None:
+        return hit
+    low = model.lower()
+    for suffix in _EFFORT_SUFFIXES:
+        if low.endswith(suffix):
+            base = model[:-len(suffix)]
+            leaf = base.split('/')[-1]
+            if len(leaf) >= 3:
+                return lookup(base)
+    return None
 
 
 def usage_cost(p, u):
@@ -243,7 +264,7 @@ def last_summary_day(path):
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        description='Measure development hours from Claude Code, Codex and Pi, including Cindy.')
+        description='Measure development hours from Claude Code, Codex, Pi and Antigravity CLI, including Cindy.')
     ap.add_argument('--since', help="YYYY-MM-DD, inclusive; 'last' = from the last day that "
                                     'already has a delivery summary (the incremental run)')
     ap.add_argument('--until', help='YYYY-MM-DD, inclusive')
@@ -261,7 +282,7 @@ def build_parser():
                          '(default: <data-dir>/<workspace>/summaries.json)')
     ap.add_argument('--root-dir', default=os.getcwd(),
                     help='workspace to measure; decides which sessions are scanned (default: cwd)')
-    ap.add_argument('--source', choices=['claude', 'codex', 'pi', 'auto'], default='auto',
+    ap.add_argument('--source', choices=['claude', 'codex', 'pi', 'antigravity', 'auto'], default='auto',
                     help='which history format to read (default: auto = all, merged per project)')
     ap.add_argument('--root', action='append',
                     help='Claude projects directory; repeat for multiple roots (replaces discovery)')
@@ -269,6 +290,8 @@ def build_parser():
                     help='Codex home; repeat for multiple roots (replaces discovery)')
     ap.add_argument('--pi-root', action='append',
                     help='Pi agent home; repeat for multiple roots (replaces discovery)')
+    ap.add_argument('--antigravity-root', action='append',
+                    help='Antigravity CLI data directory; repeat for multiple roots (replaces discovery)')
     ap.add_argument('--cindy-root', action='append',
                     help='Cindy user-data directory; repeat for multiple installations')
     ap.add_argument('--no-cindy', action='store_true', help='disable automatic Cindy discovery')
@@ -438,7 +461,8 @@ def main():
             days[t1.astimezone(TZ).strftime('%Y-%m-%d')][proj][0] += gap
             intervals.append((t0, t1, proj, 'agent'))
 
-    overrides = {'claude': args.root, 'codex': args.codex_root, 'pi': args.pi_root}
+    overrides = {'claude': args.root, 'codex': args.codex_root, 'pi': args.pi_root,
+                 'antigravity': args.antigravity_root}
     selected_roots = discover_roots(overrides, cindy=args.cindy_root,
                                     include_cindy=not args.no_cindy, existing=False)
     roots = {source: [p for p in paths if os.path.isdir(p)] for source, paths in selected_roots.items()}
@@ -462,6 +486,8 @@ def main():
         """
         if source == claude_src.NAME:
             return (source, project, os.path.basename(path))
+        if source == antigravity_src.NAME:
+            return (source, antigravity_src.conversation_id_for(path))
         return (source, os.path.basename(path))
 
     def legacy_project(path):

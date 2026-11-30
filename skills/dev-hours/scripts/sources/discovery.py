@@ -37,9 +37,12 @@ def discover_roots(overrides=None, cindy=None, include_cindy=True, existing=True
         'claude': [home / '.claude' / 'projects'],
         'codex': [home / '.codex'],
         'pi': [home / '.pi' / 'agent'],
+        'antigravity': [home / '.gemini' / 'antigravity-cli'],
     }
     for source, env in [('claude', 'CLAUDE_CONFIG_DIR'), ('codex', 'CODEX_HOME'),
-                        ('pi', 'PI_CODING_AGENT_DIR')]:
+                        ('pi', 'PI_CODING_AGENT_DIR'),
+                        ('antigravity', 'ANTIGRAVITY_HOME'),
+                        ('antigravity', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR')]:
         path = os.environ.get(env)
         if path:
             roots[source].append(Path(path) / 'projects' if source == 'claude' else path)

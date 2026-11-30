@@ -13,11 +13,11 @@ The data includes the main session and the transcripts of background subagents
 (`<sessionId>/subagents/**/agent-*.jsonl`). Foreground subagents write into the
 same file as their parent and are merged by timestamp, so nothing is counted twice.
 
-Codex and Pi child agents have separate transcripts too. Each rollout/session
-is one timeline, and inherited parent prompts never count as human input.
-Automatic title and approval-check sessions are excluded unless
-`--include-background` is set. Where multiple runtimes worked on the same
-project at the same time, the timelines overlap
+Codex, Pi, and Antigravity CLI child agents have separate transcripts too. Each
+rollout/session is one timeline, and inherited parent prompts or `SYSTEM_MESSAGE`
+dispatches never count as human input. Automatic title and approval-check
+sessions are excluded unless `--include-background` is set. Where multiple
+runtimes worked on the same project at the same time, the timelines overlap
 — the sum adds them up, the dedup counts that wall clock once.
 
 Two flavours, both reported:
@@ -73,8 +73,12 @@ Those injected blocks are dropped: they are the app talking, not the human. When
 both channels record the same message it is credited once.
 
 Cindy's UI-language note is stripped from the beginning of a message while the
-actual request is kept. Pi user messages follow the same rule. Delegated child
-messages are instructions from the parent agent, so they do not earn user time.
+actual request is kept. Pi user messages follow the same rule. Antigravity CLI
+`USER_INPUT` messages extract `<USER_REQUEST>` content while dropping system
+metadata wrappers (`<ADDITIONAL_METADATA>`, `<USER_SETTINGS_CHANGE>`);
+`SYSTEM_MESSAGE` events and delegated child conversations never earn user time.
+Delegated child messages are instructions from the parent agent, so they do not
+earn user time.
 
 ### Work logged by hand is user hours too
 
@@ -173,9 +177,16 @@ directly; reasoning is already included in output. Its cache writes have no
 TTL breakdown and use the unsplit cache-write column. Unknown model prices
 remain explicitly unpriced.
 
-The per-model table labels the recorded runtime (Claude Code, Codex or Pi).
-The same model can be used through several runtimes; their labels are combined.
-Older payloads without runtime metadata fall back to model-name inference.
+For Antigravity CLI, token usage comes from `PLANNER_RESPONSE` events
+(`input_tokens`, `output_tokens`, `cache_read_tokens`), deduplicated by
+conversation and `step_index`. Like Claude Code, `input_tokens` already excludes
+`cache_read_tokens`. Internal or preview model ids absent from the LiteLLM table
+stay flagged as `[NO PRICE!]` rather than being guessed.
+
+The per-model table labels the recorded runtime (Claude Code, Codex, Pi or
+Antigravity). The same model can be used through several runtimes; their labels
+are combined. Older payloads without runtime metadata fall back to model-name
+inference.
 
 ## Which project an hour belongs to
 

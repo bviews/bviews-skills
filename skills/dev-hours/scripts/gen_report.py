@@ -270,8 +270,15 @@ def render(data, summaries, lang=None):
                   f'<td class="n">{sym}{TC:,.0f}</td></tr>')
 
     model_rows = ''
-    source_order = {'claude': 0, 'codex': 1, 'other': 2}
-    for m in sorted(model, key=lambda m: (source_order[_agent_kind(m)], -model[m]['cost'], m)):
+    source_order = {'claude': 0, 'codex': 1, 'pi': 2, 'antigravity': 3, 'other': 4}
+
+    def source_rank(m):
+        sources = model[m].get('sources')
+        if sources:
+            return min(source_order.get(s, source_order['other']) for s in sources)
+        return source_order.get(_agent_kind(m), source_order['other'])
+
+    for m in sorted(model, key=lambda m: (source_rank(m), -model[m]['cost'], m)):
         v = model[m]
         cost = (f'<span class="warn">{t("r.noprice", lang)}</span>' if v.get('no_price')
                 else f'{sym}{v["cost"]:,.0f}')

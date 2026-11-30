@@ -42,7 +42,7 @@ never move an hour anywhere.
 """
 import os
 
-from sources import claude, codex
+from sources import antigravity, claude, codex
 
 ROOT_PROJECT = '(root)'
 # Work that happened in a repository outside the workspace: not ours to count.
@@ -59,7 +59,15 @@ def _agent_state_dirs():
     directories need no such rule: they are not repositories, so they never
     answer the question in the first place.
     """
-    dirs = [claude.DEFAULT_ROOT, os.path.dirname(claude.DEFAULT_ROOT), codex.DEFAULT_ROOT]
+    dirs = [
+        claude.DEFAULT_ROOT,
+        os.path.dirname(claude.DEFAULT_ROOT),
+        codex.DEFAULT_ROOT,
+        antigravity.DEFAULT_ROOT,
+        os.path.expanduser('~/.gemini/antigravity'),
+        os.environ.get('ANTIGRAVITY_HOME'),
+        os.environ.get('ANTIGRAVITY_EXECUTABLE_DATA_DIR'),
+    ]
     return tuple(sorted({os.path.realpath(os.path.expanduser(d)) for d in dirs if d}))
 
 

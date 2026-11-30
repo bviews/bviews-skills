@@ -207,6 +207,7 @@ STRINGS = {
     'r.agent.claude': {'en': 'Claude Code', 'zh': 'Claude Code'},
     'r.agent.pi': {'en': 'Pi', 'zh': 'Pi'},
     'r.agent.codex': {'en': 'Codex', 'zh': 'Codex'},
+    'r.agent.antigravity': {'en': 'Antigravity', 'zh': 'Antigravity'},
     'r.agent.other': {'en': 'Other', 'zh': '其他'},
     'r.footnote.dedup': {
         'en': '* On the total row the dedup / billable columns are merged across projects '
