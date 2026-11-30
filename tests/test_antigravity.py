@@ -893,6 +893,137 @@ class AntigravitySourceTest(Fixture):
         self.assertIn('gemini-4-neon-high', console_out)
         self.assertIn('[NO PRICE!]', console_out)
 
+    def test_external_linked_worktree_discovery_and_attribution(self):
+        def init_repo(repo):
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(['git', '-C', repo, '-c', 'user.name=Test',
+                            '-c', 'user.email=test@example.com', 'commit',
+                            '--allow-empty', '-qm', 'initial'], check=True)
+
+        def add_wt(repo, wt, branch):
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            subprocess.run(['git', '-C', repo, 'worktree', 'add', '-qb', branch, wt],
+                           check=True, capture_output=True)
+
+        # 1) Single-repo root + external sibling linked worktree + unrelated external repo/worktree.
+        main_repo = os.path.join(self.tmp.name, 'bviews-skills')
+        sibling_wt = os.path.join(self.tmp.name, 'bviews-skills-wt-issue1')
+        wt_scripts = os.path.join(sibling_wt, 'skills', 'dev-hours', 'scripts')
+        other_repo = os.path.join(self.tmp.name, 'other-repo')
+        other_wt = os.path.join(self.tmp.name, 'other-repo-wt-1')
+        init_repo(main_repo)
+        add_wt(main_repo, sibling_wt, 'feat/issue-1')
+        os.makedirs(wt_scripts, exist_ok=True)
+        init_repo(other_repo)
+        add_wt(other_repo, other_wt, 'other-feat')
+
+        # Session opened directly in the sibling linked worktree (via DB workspace_uris).
+        cid_db_wt = 'abcd1111-0000-0000-0000-000000000001'
+        # Session with no DB/history row discovered via tool calls targeting the sibling worktree.
+        cid_tool_wt = 'abcd1111-0000-0000-0000-000000000002'
+        # Session opened in main_repo that edits files in sibling_wt (the dogfood bug).
+        cid_main_edits_wt = 'abcd1111-0000-0000-0000-000000000003'
+        # Unrelated external repo's linked worktree must NEVER be discovered.
+        cid_other_wt = 'abcd1111-0000-0000-0000-000000000004'
+
+        init_summaries_db(self.agy, [
+            {'cid': cid_db_wt, 'workspaces': [sibling_wt]},
+            {'cid': cid_main_edits_wt, 'workspaces': [main_repo]},
+            {'cid': cid_other_wt, 'workspaces': [other_wt]},
+        ])
+        t_db_wt = self.agy_transcript(cid_db_wt, [
+            agy_user(ts(), 'work directly in sibling worktree', step=0),
+            agy_planner(ts(minutes=2), step=1, inp=1000, cread=0, out=100, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(wt_scripts, 'projects.py')}},
+            ]),
+        ])
+        t_tool_wt = self.agy_transcript(cid_tool_wt, [
+            agy_user(ts(hours=1), 'fallback discovery in sibling worktree', step=0),
+            agy_planner(ts(hours=1, minutes=3), step=1, inp=2000, cread=0, out=200, tool_calls=[
+                {'name': 'write_file', 'args': {'Path': os.path.join(wt_scripts, 'helper.py')}},
+            ]),
+        ])
+        t_main_edits_wt = self.agy_transcript(cid_main_edits_wt, [
+            agy_user(ts(hours=2), 'main session editing sibling worktree', step=0),
+            agy_planner(ts(hours=2, minutes=4), step=1, inp=3000, cread=0, out=300, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(wt_scripts, 'projects.py')}},
+            ]),
+        ])
+        t_other_wt = self.agy_transcript(cid_other_wt, [
+            agy_user(ts(hours=3), 'unrelated project work', step=0),
+            agy_planner(ts(hours=3, minutes=5), step=1, inp=9999, cread=0, out=999, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(other_wt, 'app.py')}},
+            ]),
+        ])
+
+        prefix = agy_src.claude.prefix_for(main_repo)
+        found = {path: (proj, is_sub)
+                 for path, proj, is_sub in agy_src.iter_sessions(self.agy, main_repo, prefix)}
+        self.assertEqual(found, {
+            t_db_wt: ('(root)', False),
+            t_tool_wt: ('(root)', False),
+            t_main_edits_wt: ('(root)', False),
+        })
+        self.assertNotIn(t_other_wt, found)
+
+        # Full CLI run against main_repo keeps all 3 sessions under (root) with 0 outside_hours.
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('ANTIGRAVITY_HOME', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR')}
+        env.update(DEV_HOURS_CONFIG=os.path.join(self.tmp.name, 'none.json'),
+                   DEV_HOURS_NO_PRICING='1')
+        out = subprocess.run(
+            [sys.executable, CLI, '--json', '--source', 'antigravity',
+             '--antigravity-root', self.agy,
+             '--root-dir', main_repo, '--data-dir', self.data],
+            capture_output=True, text=True, check=True, env=env)
+        res = json.loads(out.stdout)
+        self.assertEqual(res['outside_hours'], 0)
+        day = res['days']['2026-03-02']
+        self.assertEqual(list(day), ['(root)'])
+        self.assertAlmostEqual(day['(root)']['agent_hours'], 9 / 60, places=2)
+        m = day['(root)']['models']['gemini-2.5-pro-high']
+        self.assertEqual((m['requests'], m['input'], m['output']), (3, 6000, 600))
+
+        # 2) Multi-repo workspace + external linked worktree of a sub-repository.
+        alpha = os.path.join(self.workspace, 'alpha')
+        alpha_wt = os.path.join(self.tmp.name, 'elsewhere', 'alpha-wt')
+        init_repo(alpha)
+        add_wt(alpha, alpha_wt, 'feat-alpha')
+        cid_alpha_wt = 'abcd2222-0000-0000-0000-000000000001'
+        agy_multi = os.path.join(self.tmp.name, 'antigravity-multi')
+        init_summaries_db(agy_multi, [
+            {'cid': cid_alpha_wt, 'workspaces': [alpha_wt]},
+            {'cid': cid_other_wt, 'workspaces': [other_wt]},
+        ])
+        t_alpha_wt = self.agy_transcript(cid_alpha_wt, [
+            agy_user(ts(), 'ship alpha in external worktree', step=0),
+            agy_planner(ts(minutes=3), step=1, inp=1500, cread=0, out=150, tool_calls=[
+                {'name': 'edit_file', 'args': {'Path': os.path.join(alpha_wt, 'api.py')}},
+            ]),
+        ], root=agy_multi)
+        self.agy_transcript(cid_other_wt, [
+            agy_user(ts(hours=1), 'unrelated work', step=0),
+            agy_planner(ts(hours=1, minutes=5), step=1, inp=9999, cread=0, out=999),
+        ], root=agy_multi)
+
+        agy_src.reset_caches()
+        ws_prefix = agy_src.claude.prefix_for(self.workspace)
+        found_multi = {path: proj
+                       for path, proj, _ in agy_src.iter_sessions(agy_multi, self.workspace, ws_prefix)}
+        self.assertEqual(found_multi, {t_alpha_wt: 'alpha'})
+
+        out_multi = subprocess.run(
+            [sys.executable, CLI, '--json', '--source', 'antigravity',
+             '--antigravity-root', agy_multi,
+             '--root-dir', self.workspace, '--data-dir', self.data],
+            capture_output=True, text=True, check=True, env=env)
+        res_multi = json.loads(out_multi.stdout)
+        self.assertEqual(res_multi['outside_hours'], 0)
+        day_multi = res_multi['days']['2026-03-02']
+        self.assertEqual(list(day_multi), ['alpha'])
+        self.assertAlmostEqual(day_multi['alpha']['agent_hours'], 3 / 60, places=2)
+        self.assertEqual(day_multi['alpha']['models']['gemini-2.5-pro-high']['input'], 1500)
+
 
 class AntigravityDiscoveryTest(Fixture):
     def setUp(self):

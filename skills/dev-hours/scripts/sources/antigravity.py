@@ -436,6 +436,20 @@ def work_dirs(path, root_dir):
         return
 
 
+def _project_for(d, root_dir, prefix, owner_cache):
+    """Project name for `d` in `root_dir`, following external linked git worktrees."""
+    project = codex.project_for(d, root_dir, prefix)
+    if project is not None:
+        return project
+    if not isinstance(d, str) or not os.path.isabs(d):
+        return None
+    if d not in owner_cache:
+        from projects import enclosing_worktree_owner
+        owner_cache[d] = enclosing_worktree_owner(d)
+    owner = owner_cache[d]
+    return codex.project_for(owner, root_dir, prefix) if owner else None
+
+
 def iter_sessions(root, root_dir, prefix):
     """(path, project, is_subagent) for every Antigravity session in root_dir."""
     brain_dir = os.path.join(root, 'brain')
@@ -445,6 +459,7 @@ def iter_sessions(root, root_dir, prefix):
         entries = sorted(os.listdir(brain_dir))
     except OSError:
         return
+    owner_cache = {}
     for cid in entries:
         cid_dir = os.path.join(brain_dir, cid)
         if not os.path.isdir(cid_dir):
@@ -454,7 +469,7 @@ def iter_sessions(root, root_dir, prefix):
             continue
         meta = _session_meta(root, cid)
         for d in chain(meta['workspaces'], work_dirs(tpath, root_dir)):
-            project = codex.project_for(d, root_dir, prefix)
+            project = _project_for(d, root_dir, prefix, owner_cache)
             if project is not None:
                 is_sub = meta['is_subagent'] or _is_jsonl_subagent(tpath)
                 yield tpath, project, is_sub
