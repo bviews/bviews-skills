@@ -81,7 +81,9 @@ def _agent_kind(model):
     return 'other'
 
 
-def _agent_name(model, lang):
+def _agent_name(model, lang, sources=None):
+    if sources:
+        return " · ".join(t(f'r.agent.{source}', lang) for source in sorted(sources))
     return t(f'r.agent.{_agent_kind(model)}', lang)
 
 
@@ -149,6 +151,7 @@ def _aggregate(data):
             for m, mv in v.get('models', {}).items():
                 for k in ('requests', 'input', 'output', 'cache_write_5m', 'cache_write_1h', 'cache_read'):
                     model[m][k] += mv[k]
+                model[m].setdefault('sources', set()).update(mv.get('sources', []))
                 if mv['cost_usd'] is not None:
                     model[m]['cost'] += mv['cost_usd']
                 else:
@@ -271,7 +274,7 @@ def write_workbook(data, summaries, out_path, lang=None, rate=None, currency_sym
         toks = ([_fmt_tok(v['input']), _fmt_tok(v['output']),
                  _fmt_tok(v['cache_write_5m'] + v['cache_write_1h']),
                  _fmt_tok(v['cache_read'])] if detail else [])
-        r = _row(ws, r, [_agent_name(m, lang), m, int(v['requests'])] + toks + [cost],
+        r = _row(ws, r, [_agent_name(m, lang, v.get('sources')), m, int(v['requests'])] + toks + [cost],
                  [None, None, '#,##0'] + [None] * len(toks)
                  + [money0 if not v.get('no_price') else None])
         ws.cell(row=r - 1, column=2).alignment = Alignment(horizontal='left')

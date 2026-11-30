@@ -1,16 +1,54 @@
 ---
 name: dev-hours
-description: Measure Claude Code and Codex development time from local session history, including agent throughput and wall-clock hours, user hours, billable time, token cost, and client-ready Markdown, HTML, or Excel reports. Use for timesheets, invoices, daily or weekly work reports, or requests such as 统计工时、工时报告、对账。
+description: Measure local Claude Code, Codex, and Pi development time, automatically including Cindy sessions, with agent and user hours, token cost, and Markdown, HTML, or Excel reports. Use for timesheets, invoices, work reports, or requests such as 统计工时、工时报告、对账。
 ---
 
 # Development hours
 
 Counts real working time from the session history of the coding agents on this
-machine — Claude Code (`~/.claude/projects/`) and Codex (`~/.codex/sessions/`) —
+machine — Claude Code, Codex and Pi, including their sessions inside Cindy —
 plus the work logged by hand that no agent saw (`log-hours`), and writes up what
 was delivered each day. All of it is read by default and merged per project, so
-a workspace worked on with both agents and a few meetings produces one set of
+a workspace worked on with several agents and a few meetings produces one set of
 numbers.
+
+## Automatic history discovery
+
+No extra flags are needed for Cindy. The script combines these existing local
+histories, regardless of which harness runs the skill:
+
+- Claude Code: `~/.claude/projects/` and `$CLAUDE_CONFIG_DIR/projects/`.
+- Codex: `~/.codex/` and `$CODEX_HOME`, including `archived_sessions/`.
+- Pi: `~/.pi/agent/` and `$PI_CODING_AGENT_DIR`.
+- Cindy: `codex-home/`, legacy `claude-home/projects/`, and
+  `pi-agent-home/` under Cindy's application-data directories. Current Cindy
+  Claude Code sessions use the normal Claude config directory. Pi's durable
+  child sessions are included too.
+
+Cindy directories are found under macOS `~/Library/Application Support/`,
+Windows `%APPDATA%`, or Linux `$XDG_CONFIG_HOME` (default `~/.config`), with
+`$XDT_USER_DATA_DIR` and local `~/.xdt-server/v1/` also checked. Discovery reads
+transcript files, not the app database; it does not start Cindy or connect to
+remote machines. A remaining history is usable even if its app was uninstalled.
+
+The console lists the roots scanned, workspace-matching session counts (before
+date filtering), and excluded
+background sessions; `--json` includes the same inventory in `sources`.
+Model entries carry their actual runtime in `sources`, so a GPT model used
+through Pi is labelled Pi in HTML/Excel rather than Codex.
+
+Automatic title generation and approval-check sessions are excluded by default.
+`--include-background` includes their agent work and tokens, never human typing.
+Ordinary delegated agents remain included, but inherited prompts and parent
+instructions earn no user time. Cindy's UI-language note is removed while
+preserving the user's request and its contribution to the summary.
+
+`--root`, `--codex-root`, and `--pi-root` each replace discovery for that format
+and can be repeated to combine explicit roots. `--cindy-root` overrides Cindy's
+directory discovery for custom installations. `--no-cindy` disables automatic
+Cindy discovery; explicitly configured agent environment homes still apply.
+Copies of a session across discovered homes or archives count once, using the
+most complete file. Existing cached history is preserved, including pruned files.
 
 `{skill}` below is the directory this SKILL.md lives in.
 
@@ -38,9 +76,14 @@ turning the incremental run into a full one.
   subdirectories* are counted, and the workspace name is the directory name. To
   measure a different workspace, `cd` there and run the skill again — do not
   reach for `--root-dir` unless the user cannot cd (it is an escape hatch).
+  A session launched elsewhere is also found when its recorded working
+  directories, edits or commands explicitly point into this workspace. Merely
+  reading a file here does not import the other session. When the user asks for
+  all work across projects, select their common parent as the scope; the default
+  does not automatically become the entire computer.
 - Local data lives in `~/.dev-hours/<workspace>/`, independent of where you run from:
   - `events-cache.json` — incremental parse cache **and the archive of past
-    hours**, for both sources. Agents prune old transcripts; once pruned, this
+    hours**, for all supported sources. Agents prune old transcripts; once pruned, this
     file is the only remaining record. Maintained automatically.
   - `summaries.json` — daily delivery notes, `{date: {project: {"s": text, "refs": [[label, url]]}}}`,
     written by this skill (see step 4).
@@ -114,7 +157,7 @@ Codex is read the same way and needs no extra flags — but three things about i
 are worth knowing before you quote a number from it:
 
 - **Where it comes from.** `~/.codex/sessions/` and `~/.codex/archived_sessions/`
-  (`$CODEX_HOME`, or `--codex-root`). Codex names its rollouts by date, not by
+  plus Cindy's Codex home (see automatic discovery above). Codex names its rollouts by date, not by
   workspace, so a session belongs to a project by the `cwd` it recorded — the
   same "current directory and its subdirectories" scope as everywhere else.
 - **Cost is a reference figure, not a bill.** Codex is sold as a subscription;
@@ -123,15 +166,14 @@ are worth knowing before you quote a number from it:
   table does not know (Codex's internal `codex-auto-review` label, or a
   third-party model routed through Codex) shows as `[NO PRICE!]` and is left out
   of the total rather than counted as free.
-- **Reports show the source directly.** HTML and Excel model tables label rows as
-  Claude Code or Codex; the console keeps the model id visible (`claude-*` or
-  `gpt-*`). Unknown or third-party model ids are labelled Other rather than
-  assigned to the wrong agent.
+- **Reports show the source directly.** HTML and Excel model tables use the
+  recorded runtime (Claude Code, Codex or Pi); the console keeps the model id
+  visible. Older payloads without runtime metadata use model-name inference.
 
 Codex can run multiple tasks or delegated child agents concurrently. Each
 matching rollout is a separate timeline: agent "sum" adds the timelines while
 "dedup" merges their overlap. Use `--source claude` or `--source codex` to
-measure one agent alone; `auto` (the default) reads both and skips whichever is
+measure one agent alone; `auto` (the default) reads all supported formats and skips whichever is
 not installed.
 
 ## Work that never touched an agent
@@ -324,7 +366,10 @@ inside it do not disagree.
 | `--html PATH` | standalone HTML report |
 | `--rate N` / `--currency X` | invoice rate and currency |
 | `--lang en\|zh` | output language (default `zh`; see **Language** above) |
-| `--source claude\|codex\|auto` | which agent history to read (default `auto` = both) |
+| `--source claude\|codex\|pi\|auto` | which history format to read (default `auto` = all, including Cindy) |
+| `--root PATH` / `--codex-root PATH` / `--pi-root PATH` | replace discovery for that format; repeat to combine roots |
+| `--cindy-root PATH` / `--no-cindy` | custom Cindy user-data roots / disable automatic Cindy discovery |
+| `--include-background` | include automatic title and approval-check work, without user typing time |
 | `--no-manual` | leave out the hand-logged work in `manual.jsonl` |
 | `--client NAME` / `--title TEXT` | what the report says at the top |
 | `--keep-outside-work` | count time this workspace's sessions spent in repositories outside it (default: dropped) |

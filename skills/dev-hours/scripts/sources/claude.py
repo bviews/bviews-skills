@@ -23,6 +23,7 @@ import html
 import json
 import os
 import re
+from .text import strip_host_text, is_background_prompt
 
 NAME = 'claude'
 # Cache entries written before sources existed carry no version field and are
@@ -32,7 +33,8 @@ NAME = 'claude'
 # 4 = `git -C` no longer counts as working there,
 # 5 = a Claude Code Project's <wake> is read for the people's words only, and
 #     the harness's own prompts (relays, loop and scheduled wake-ups) are not typing.
-PARSE_VERSION = 5
+# 6 = Cindy text cleanup, SDK human messages and background classification.
+PARSE_VERSION = 6
 DEFAULT_ROOT = os.path.expanduser('~/.claude/projects')
 
 EVENT_TYPES = ('user', 'assistant', 'attachment', 'system', 'progress')
@@ -44,14 +46,14 @@ WRITE_TOOLS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 # `cd /abs/path` inside a shell command: the agent saying where it means to
 # work. `git -C` is deliberately not here -- it is nearly always a status or a
 # log read from somewhere else, and reading is not working there.
-_CD = re.compile(r'''\bcd\s+(?:-[\w-]+\s+)*["\']?(/[^\s"\';|&)]+)''')
+_CD = re.compile(r'''\bcd\s+(?:-[\w-]+\s+)*(?:"(/[^"\n]+)"|'(/[^'\n]+)'|(/[^\s"';|&)]+))''')
 
 
 def command_dir(command):
     """The last directory a shell command pointed itself at, if any."""
     if not isinstance(command, str):
         return None
-    found = [m.group(1) for m in _CD.finditer(command)]
+    found = [next(x for x in m.groups() if x is not None) for m in _CD.finditer(command)]
     return found[-1] if found else None
 
 
@@ -63,7 +65,7 @@ def tool_dir(item):
     if item.get('name') in WRITE_TOOLS:
         for key in ('file_path', 'notebook_path'):
             v = inp.get(key)
-            if isinstance(v, str) and v.startswith('/'):
+            if isinstance(v, str) and os.path.isabs(v):
                 return os.path.dirname(v)
     if item.get('name') == 'Bash':
         return command_dir(inp.get('command'))
@@ -120,6 +122,12 @@ def is_human(ev):
     if 'origin' not in ev and ev.get('promptSource') and not ev.get('isMeta') \
             and ev.get('promptSource') != 'system':
         return True
+    # SDK/CLI transcripts can omit promptSource and origin entirely.
+    if not origin and not ev.get('promptSource') and not ev.get('isMeta'):
+        msg = ev.get('message') or {}
+        content = msg.get('content') or []
+        return msg.get('role') == 'user' and not any(
+            isinstance(x, dict) and x.get('type') == 'tool_result' for x in content)
     return False
 
 
@@ -147,6 +155,9 @@ def human_text(ev):
         c = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
     if not isinstance(c, str):
         return None
+    c = strip_host_text(c)
+    if is_background_prompt(c):
+        return None
     if '<local-command-stdout>' in c:
         return None
     said = wake_text(c)
@@ -173,6 +184,7 @@ def parse(path, is_subagent=False):
     """Parse one session transcript into compact, JSON-cacheable records."""
     events, usage, dirs = [], [], []
     seen_dirs = {}
+    background = False
 
     def dir_idx(d):
         """Intern a directory into `dirs`; -1 when there is none."""
@@ -194,8 +206,15 @@ def parse(path, is_subagent=False):
                 continue
             # In a subagent transcript, 'user' messages are the parent agent's
             # instructions -- not a human typing.
-            h = (not is_subagent) and is_human(ev)
-            events.append([ts, h, human_text(ev) if h else None,
+            h = (not is_subagent) and not ev.get('isSidechain') and is_human(ev)
+            text = human_text(ev) if h else None
+            if h:
+                content = (ev.get('message') or {}).get('content')
+                if isinstance(content, list):
+                    content = ' '.join(x.get('text', '') for x in content if isinstance(x, dict))
+                if isinstance(content, str):
+                    background = background or is_background_prompt(content)
+            events.append([ts, h and text is not None, text,
                            dir_idx(ev.get('cwd')), dir_idx(event_ref_dir(ev))])
             if ev.get('type') == 'assistant':
                 msg = ev.get('message') or {}
@@ -209,19 +228,23 @@ def parse(path, is_subagent=False):
                     usage.append([rid, ts, model,
                                   u.get('input_tokens', 0) or 0, u.get('output_tokens', 0) or 0,
                                   c5 or 0, c1 or 0, u.get('cache_read_input_tokens', 0) or 0])
-    return {'events': events, 'usage': usage, 'dirs': dirs}
+    return {'events': events, 'usage': usage, 'dirs': dirs,
+            'background': background and not any(ev[1] for ev in events)}
 
 
 def iter_sessions(root, root_dir, prefix):
     """(path, project, is_subagent) for every transcript of this workspace.
 
-    `root_dir` is only in the signature because the source interface has it:
-    here the workspace is already baked into `prefix`.
+    The directory prefix finds sessions opened here. Explicit working-directory
+    evidence also finds sessions opened elsewhere that worked here.
     """
-    for d in sorted(glob.glob(os.path.join(root, prefix + '*'))):
+    from . import codex
+    for d in sorted(glob.glob(os.path.join(root, '*'))):
         if not os.path.isdir(d):
             continue
-        pname = proj_name(os.path.basename(d), prefix)
+        dirname = os.path.basename(d)
+        in_scope = dirname == prefix or dirname.startswith(prefix + '-')
+        pname = proj_name(dirname, prefix) if in_scope else None
         # Top level = main sessions. <sessionId>/subagents/ holds background
         # subagent runs and may nest (subagents/workflows/wf_xxx/agent-*.jsonl),
         # hence the recursive glob; the set guards against double counting.
@@ -229,7 +252,32 @@ def iter_sessions(root, root_dir, prefix):
         sub_files = set(glob.glob(os.path.join(d, '*', 'subagents', '**', '*.jsonl'), recursive=True))
         session_files += [(jf, True) for jf in sorted(sub_files)]
         for jf, is_subagent in session_files:
-            yield jf, pname, is_subagent
+            if in_scope:
+                yield jf, pname, is_subagent
+                continue
+            # A dialogue directory can drive edits in a different repository.
+            for ref in work_dirs(jf, root_dir):
+                project = codex.project_for(ref, root_dir, prefix)
+                if project is not None:
+                    yield jf, project, is_subagent
+                    break
+
+
+def work_dirs(path, root_dir):
+    needle = os.path.basename(os.path.normpath(root_dir))
+    with open(path, errors='replace') as f:
+        for line in f:
+            if needle not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get('cwd'):
+                yield ev['cwd']
+            ref = event_ref_dir(ev)
+            if ref:
+                yield ref
 
 
 def project_of_path(path, root, prefix):

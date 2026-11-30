@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Measure development hours from coding-agent session transcripts.
 
-Reads the JSONL history of Claude Code (~/.claude/projects) and Codex
-(~/.codex/sessions) and reports, per day and per project, how much time was
-actually spent -- plus the token usage and its equivalent API cost. Both sources
+Reads the JSONL history of Claude Code, Codex and Pi, automatically discovering
+standalone and Cindy homes, and reports, per day and per project, how much time was
+actually spent -- plus the token usage and its equivalent API cost. All sources
 are scanned by default and merged per project, so a workspace worked on with
-both agents is one set of numbers, not two (see --source).
+multiple agents is one set of numbers (see --source).
 
 Three figures are produced, because "how long did that take" has three honest
 answers when an agent does the typing:
@@ -97,13 +97,14 @@ from config import load_config, resolve_lang, symbol_for  # noqa: E402
 from i18n import t, week_span  # noqa: E402
 from projects import (DEFAULT_MARKERS, OUTSIDE,  # noqa: E402
                       ProjectResolver, fill as fill_projects)
-from sources import claude as claude_src, codex as codex_src, manual as manual_src  # noqa: E402
+from sources import claude as claude_src, codex as codex_src, pi as pi_src, manual as manual_src  # noqa: E402
+from sources.discovery import discover_roots  # noqa: E402
 
 # The agent histories. Hand-logged work (sources/manual.py) is not one of
 # these: it has no transcript to scan and no cache to keep, it is read straight
 # from <data-dir>/<workspace>/manual.jsonl further down and folded into the
 # user hours.
-SOURCES = {claude_src.NAME: claude_src, codex_src.NAME: codex_src}
+SOURCES = {mod.NAME: mod for mod in (claude_src, codex_src, pi_src)}
 
 PRICING_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 PRICING_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pricing_cache.json')
@@ -171,10 +172,8 @@ def load_pricing(lang):
     try:
         with urllib.request.urlopen(PRICING_URL, timeout=20) as r:
             full = json.load(r)
-        # Keep what these two agents actually run on; the rest of that table
-        # is noise for this tool.
-        fresh = {k: v for k, v in full.items()
-                 if 'claude' in k or k.startswith(('gpt-', 'openai/'))}
+        # Pi can use providers beyond Anthropic/OpenAI; retain all token prices.
+        fresh = full
         fresh = {k: v for k, v in fresh.items()
                  if isinstance(v, dict) and isinstance(v.get('input_cost_per_token'), (int, float))}
         with open(PRICING_CACHE, 'w') as f:
@@ -244,7 +243,7 @@ def last_summary_day(path):
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        description='Measure development hours from Claude Code and Codex session history.')
+        description='Measure development hours from Claude Code, Codex and Pi, including Cindy.')
     ap.add_argument('--since', help="YYYY-MM-DD, inclusive; 'last' = from the last day that "
                                     'already has a delivery summary (the incremental run)')
     ap.add_argument('--until', help='YYYY-MM-DD, inclusive')
@@ -262,12 +261,19 @@ def build_parser():
                          '(default: <data-dir>/<workspace>/summaries.json)')
     ap.add_argument('--root-dir', default=os.getcwd(),
                     help='workspace to measure; decides which sessions are scanned (default: cwd)')
-    ap.add_argument('--source', choices=['claude', 'codex', 'auto'], default='auto',
-                    help='which agent history to read (default: auto = both, merged per project)')
-    ap.add_argument('--root', default=claude_src.DEFAULT_ROOT,
-                    help='where Claude Code keeps its session transcripts')
-    ap.add_argument('--codex-root', default=codex_src.DEFAULT_ROOT,
-                    help='Codex home holding sessions/ and archived_sessions/ ($CODEX_HOME)')
+    ap.add_argument('--source', choices=['claude', 'codex', 'pi', 'auto'], default='auto',
+                    help='which history format to read (default: auto = all, merged per project)')
+    ap.add_argument('--root', action='append',
+                    help='Claude projects directory; repeat for multiple roots (replaces discovery)')
+    ap.add_argument('--codex-root', action='append',
+                    help='Codex home; repeat for multiple roots (replaces discovery)')
+    ap.add_argument('--pi-root', action='append',
+                    help='Pi agent home; repeat for multiple roots (replaces discovery)')
+    ap.add_argument('--cindy-root', action='append',
+                    help='Cindy user-data directory; repeat for multiple installations')
+    ap.add_argument('--no-cindy', action='store_true', help='disable automatic Cindy discovery')
+    ap.add_argument('--include-background', action='store_true',
+                    help='include automatic titles and approval checks (never human typing)')
     ap.add_argument('--prefix', help='session directory prefix (derived from --root-dir by default)')
     ap.add_argument('--data-dir', default=os.path.expanduser('~/.dev-hours'),
                     help='local data directory for the cache and summaries')
@@ -348,9 +354,9 @@ def main():
     outside = [0.0, 0]   # [seconds, messages] spent on projects beyond this workspace
     human_msgs = []    # (t, project, full text) global timeline
     intervals = []     # (start, end, project, kind) active intervals, for the block view
-    usage_by_req = {}  # requestId -> (t, proj, model, usage); later events win
+    usage_by_req = {}  # (source, requestId) -> usage; later events win
 
-    def consume(pname, data):
+    def consume(pname, data, source):
         """Fold one parsed session into the totals (from disk or from the cache).
 
         `pname` is where the session lived; the directories it recorded say
@@ -360,7 +366,19 @@ def main():
         directories and simply stay under `pname`.
         """
         # Each distinct directory of this session -> the project it belongs to.
-        named = [resolver(d) for d in (data.get('dirs') or [])]
+        recorded_dirs = data.get('dirs') or []
+        external = recorded_dirs and codex_src.project_for(recorded_dirs[0], root_dir, prefix) is None
+        named = []
+        for d in recorded_dirs:
+            p = resolver(d)
+            # A session discovered by an edit/command can start in a dialogue
+            # outside this workspace. The workspace itself must then be an
+            # explicit hint, rather than falling back to the dialogue's name.
+            if external and p is None:
+                local = codex_src.project_for(d, root_dir, prefix)
+                if local is not None:
+                    p = '(root)' if any(os.path.exists(os.path.join(root_dir, m)) for m in resolver.markers) else local
+            named.append(p)
 
         def hint(idx):
             return named[idx] if 0 <= idx < len(named) else None
@@ -390,8 +408,8 @@ def main():
             proj = project_at(at)
             if proj == OUTSIDE:
                 continue      # another project's tokens
-            usage_by_req[rid] = (at, proj, model,
-                                 {'in': i, 'out': o, 'c5m': c5, 'c1h': c1, 'cread': cr})
+            usage_by_req[(source, rid)] = (
+                at, proj, model, {'in': i, 'out': o, 'c5m': c5, 'c1h': c1, 'cread': cr}, source)
         if not evs:
             return
         if since and evs[-1][0] < since:
@@ -420,60 +438,85 @@ def main():
             days[t1.astimezone(TZ).strftime('%Y-%m-%d')][proj][0] += gap
             intervals.append((t0, t1, proj, 'agent'))
 
-    # Which histories to read, and where each one lives. 'auto' skips a source
-    # whose home is not on this machine.
-    roots = {claude_src.NAME: args.root, codex_src.NAME: args.codex_root}
+    overrides = {'claude': args.root, 'codex': args.codex_root, 'pi': args.pi_root}
+    selected_roots = discover_roots(overrides, cindy=args.cindy_root,
+                                    include_cindy=not args.no_cindy, existing=False)
+    roots = {source: [p for p in paths if os.path.isdir(p)] for source, paths in selected_roots.items()}
     requested = [n for n in SOURCES if args.source in (n, 'auto')]
-    scan = [n for n in requested if args.source != 'auto' or os.path.isdir(roots[n])]
+    source_inventory = []
 
     def entry_source(ent):
         """Cache entries written before --source existed are Claude Code's."""
         return ent.get('source', claude_src.NAME)
 
-    def session_key(source, path):
+    def session_key(source, path, project):
         """What makes two records the same session, when the path cannot say.
 
         Codex names a rollout after its session and archives it by copying or
         moving the file into archived_sessions/, so one session shows up under
         two paths -- and the cache, keyed by path, would count it twice: once
         from disk and once from the entry the old path left behind. The
-        filename is the identity there. A Claude Code transcript stays where it
-        was written and the same filename may legitimately exist under two
-        projects, so for it the path is the identity.
+        filename is the identity there. Claude copies produced by config-home
+        migration also share a filename, but unrelated projects can legitimately
+        use the same name, so the project participates in that identity.
         """
-        return (source, os.path.basename(path) if source == codex_src.NAME else path)
+        if source == claude_src.NAME:
+            return (source, project, os.path.basename(path))
+        return (source, os.path.basename(path))
+
+    def legacy_project(path):
+        return claude_src.project_of_path(path, (args.root or [claude_src.DEFAULT_ROOT])[0], prefix)
+
+    def selected_archive(path, source):
+        # An explicit source/root filter applies to cached history too. Without
+        # filters, a removed app home must still keep its already measured work.
+        if not (overrides[source] or args.no_cindy or args.cindy_root):
+            return True
+        real = os.path.normcase(os.path.realpath(path))
+        return any(real.startswith(os.path.normcase(os.path.realpath(root)) + os.sep)
+                   for root in selected_roots[source])
 
     # Pass A: agent hours per session, and collect human messages (parsing is cached)
-    scanned, counted = set(), set()
-    for sname in scan:
-        mod, sroot = SOURCES[sname], roots[sname]
-        for jf, pname, is_subagent in mod.iter_sessions(sroot, root_dir, prefix):
-            scanned.add(jf)
-            counted.add(session_key(sname, jf))
-            try:
+    scanned, counted, candidates = set(), set(), {}
+    for sname in requested:
+        for sroot in roots[sname]:
+            inventory = {'source': sname, 'root': sroot, 'sessions': 0, 'excluded_background': 0}
+            source_inventory.append(inventory)
+            for jf, pname, is_subagent in SOURCES[sname].iter_sessions(sroot, root_dir, prefix):
                 st = os.stat(jf)
-            except OSError:
-                continue
-            ent = cache.get(jf)
-            # Reuse only when the file is untouched *and* the cached record came
-            # from this source's current parser.
-            if (ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
-                    and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION):
-                data = ent['data']   # unchanged -> reuse; changed -> reparse and overwrite
-            else:
-                data = mod.parse(jf, is_subagent)
-                cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
-                             'source': sname, 'project': pname, 'data': data}
+                scanned.add(jf)
+                key = session_key(sname, jf, pname)
+                candidate = (st.st_size, st.st_mtime, sname, jf, pname, is_subagent, inventory)
+                if key not in candidates or candidate[:2] > candidates[key][:2]:
+                    candidates[key] = candidate
+    for key, (_, _, sname, jf, pname, is_subagent, inventory) in candidates.items():
+        mod = SOURCES[sname]
+        st = os.stat(jf)
+        counted.add(key)
+        ent = cache.get(jf)
+        # Reuse only when the file is untouched *and* the cached record came
+        # from this source's current parser.
+        if (ent and ent.get('mtime') == st.st_mtime and ent.get('size') == st.st_size
+                and entry_source(ent) == sname and ent.get('v', 1) == mod.PARSE_VERSION):
+            data = ent['data']   # unchanged -> reuse; changed -> reparse and overwrite
+        else:
+            data = mod.parse(jf, is_subagent)
+            cache[jf] = {'mtime': st.st_mtime, 'size': st.st_size, 'v': mod.PARSE_VERSION,
+                         'source': sname, 'project': pname, 'data': data}
+            cache_dirty = True
+        # Keep the owning repository after a worktree and its transcript are pruned.
+        session_dirs = data.get('dirs') or []
+        owner = resolver(session_dirs[0]) if session_dirs else None
+        if owner and owner != OUTSIDE:
+            pname = owner
+            if cache[jf].get('owner_project') != owner:
+                cache[jf]['owner_project'] = owner
                 cache_dirty = True
-            # Keep the owning repository after a worktree and its transcript are pruned.
-            session_dirs = data.get('dirs') or []
-            owner = resolver(session_dirs[0]) if session_dirs else None
-            if owner and owner != OUTSIDE:
-                pname = owner
-                if cache[jf].get('owner_project') != owner:
-                    cache[jf]['owner_project'] = owner
-                    cache_dirty = True
-            consume(pname, data)
+        if data.get('background') and not args.include_background:
+            inventory['excluded_background'] += 1
+            continue
+        inventory['sessions'] += 1
+        consume(pname, data, sname)
 
     # Coding agents prune old transcripts. A missing file does not mean the work
     # never happened: entries already parsed are kept and still counted, so
@@ -484,8 +527,11 @@ def main():
     # archived history is a Codex rollout that merely moved into
     # archived_sessions/ and left its old path in the cache -- session_key sees
     # that it was already read this run.
-    missing = sorted(k for k in cache
-                     if k not in scanned and entry_source(cache[k]) in requested)
+    missing = sorted((k for k in cache
+                      if k not in scanned and entry_source(cache[k]) in requested
+                      and not os.path.exists(k)
+                      and selected_archive(k, entry_source(cache[k]))),
+                     key=lambda k: cache[k].get('size', 0), reverse=True)
     if missing and args.prune_missing:
         for k in missing:
             del cache[k]
@@ -494,16 +540,17 @@ def main():
     archived = []
     for k in missing:
         ent = cache[k]
-        key = session_key(entry_source(ent), k)
+        pname = ent.get('project') or legacy_project(k)
+        key = session_key(entry_source(ent), k, pname)
         if key in counted:
             continue     # the same session was already read, under another path
         counted.add(key)
+        if ent['data'].get('background') and not args.include_background:
+            continue
         archived.append(k)
         # Codex rollout paths carry no project, so every entry written since
         # --source records one; older Claude entries are read off the path.
-        consume(ent.get('owner_project') or ent.get('project')
-                or claude_src.project_of_path(k, args.root, prefix),
-                ent['data'])
+        consume(ent.get('owner_project') or pname, ent['data'], entry_source(ent))
     if cache_dirty and not args.no_cache:
         tmp = cache_path + '.tmp'
         with open(tmp, 'w') as f:
@@ -659,7 +706,8 @@ def main():
     # Token usage aggregated per day/project/model (already deduped by requestId)
     ZERO = {'in': 0, 'out': 0, 'c5m': 0, 'c1h': 0, 'cread': 0, 'reqs': 0}
     mu = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: dict(ZERO))))
-    for ts, p, model, u in usage_by_req.values():
+    model_sources = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    for ts, p, model, u, source in usage_by_req.values():
         if since and ts < since:
             continue
         if until and ts >= until:
@@ -668,6 +716,7 @@ def main():
         for k in ('in', 'out', 'c5m', 'c1h', 'cread'):
             rec[k] += u[k]
         rec['reqs'] += 1
+        model_sources[ts.astimezone(TZ).strftime('%Y-%m-%d')][p][model].add(source)
 
     pricing, pricing_src = load_pricing(lang)
 
@@ -682,6 +731,7 @@ def main():
     def payload(with_prompts):
         out = {'scope': scope, 'since': args.since, 'until': args.until,
                'pricing_source': pricing_src, 'archived_sessions': len(archived),
+               'sources': source_inventory,
                'outside_hours': round(outside[0] / 3600, 2),
                'outside_messages': outside[1],
                'config': {'lang': lang, 'currency': cfg['currency'],
@@ -710,6 +760,7 @@ def main():
                         'cache_write_5m': rec['c5m'], 'cache_write_1h': rec['c1h'],
                         'cache_read': rec['cread'],
                         'cost_usd': round(c, 2) if c is not None else None,
+                        'sources': sorted(model_sources[day][p][model]),
                     }
                 day_cost = sum(v['cost_usd'] for v in models_out.values() if v['cost_usd'] is not None)
                 entry = {
@@ -774,6 +825,8 @@ def main():
             user_gap=th['user_gap_max'] // 60, away=th['user_away_credit'] // 60,
             typing=th['typing_speed']))
     print(t('con.header.pricing', lang, src=pricing_src))
+    for source in source_inventory:
+        print(t('con.header.source', lang, **source))
     if cfg_path:
         print(f'config: {cfg_path}')
     if outside[0]:

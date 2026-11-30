@@ -8,10 +8,15 @@ normalises it into the single record shape the rest of dev-hours consumes:
 
 A source module exposes:
 
-    NAME            'claude' | 'codex'
+    NAME            'claude' | 'codex' | 'pi'
     PARSE_VERSION   bumped when parse() changes meaning, so cached records
                     from an older version are recomputed
     DEFAULT_ROOT    where that agent keeps its history
     iter_sessions(root, root_dir, prefix) -> [(path, project, is_subagent)]
     parse(path, is_subagent=False) -> the record above
+
+Parsed records also carry `dirs` (interned working-directory hints) and
+`background` (automatic titles/approval checks). `discovery.py` finds all local
+roots independently of the active harness. Session copies are selected once by
+the caller, while different runtimes retain independent agent timelines.
 """

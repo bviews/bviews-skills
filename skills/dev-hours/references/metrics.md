@@ -13,9 +13,11 @@ The data includes the main session and the transcripts of background subagents
 (`<sessionId>/subagents/**/agent-*.jsonl`). Foreground subagents write into the
 same file as their parent and are merged by timestamp, so nothing is counted twice.
 
-Codex has no subagent concept: one rollout is one timeline, and every record in
-it carries a timestamp, so the same gap rule applies unchanged. Where Claude Code
-and Codex worked on the same project at the same time, the two timelines overlap
+Codex and Pi child agents have separate transcripts too. Each rollout/session
+is one timeline, and inherited parent prompts never count as human input.
+Automatic title and approval-check sessions are excluded unless
+`--include-background` is set. Where multiple runtimes worked on the same
+project at the same time, the timelines overlap
 — the sum adds them up, the dedup counts that wall clock once.
 
 Two flavours, both reported:
@@ -69,6 +71,10 @@ went to the model — the same channel the app uses to inject `<app-context>`,
 AGENTS.md contents, automation `<heartbeat>`s and `role: developer` preambles.
 Those injected blocks are dropped: they are the app talking, not the human. When
 both channels record the same message it is credited once.
+
+Cindy's UI-language note is stripped from the beginning of a message while the
+actual request is kept. Pi user messages follow the same rule. Delegated child
+messages are instructions from the parent agent, so they do not earn user time.
 
 ### Work logged by hand is user hours too
 
@@ -138,7 +144,7 @@ and cache reads.
 For Codex they come from the per-turn `token_count` events. That format reports
 the turn's own usage next to a running session total; the per-turn value is used,
 and only when the running total actually moved, so a re-emitted snapshot is not
-counted twice. Rollouts carry no request id, so the file path plus the turn
+counted twice. Rollouts carry no request id, so the rollout filename plus the turn
 number stands in for one. Three differences follow from how Codex counts:
 
 - `input_tokens` **includes** the cached part, so the split is
@@ -162,8 +168,14 @@ which is what makes it useful evidence of the amount of machine work behind an
 invoice. **Codex is only sold as a subscription**, so its column is always that
 kind of estimate; never present it as an amount OpenAI charged.
 
-The per-model table doubles as the per-source table: `claude-*` is Claude Code,
-`gpt-*` is Codex.
+Pi's `input`, `output`, `cacheRead` and `cacheWrite` usage fields are read
+directly; reasoning is already included in output. Its cache writes have no
+TTL breakdown and use the unsplit cache-write column. Unknown model prices
+remain explicitly unpriced.
+
+The per-model table labels the recorded runtime (Claude Code, Codex or Pi).
+The same model can be used through several runtimes; their labels are combined.
+Older payloads without runtime metadata fall back to model-name inference.
 
 ## Which project an hour belongs to
 

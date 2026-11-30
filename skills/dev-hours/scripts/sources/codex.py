@@ -11,8 +11,8 @@ under both directories -- under the same filename, which is what identifies it.
 
 Three things differ from Claude Code and are handled here:
 
-- **No subagents.** Everything happens on one timeline, so `is_subagent` is
-  always False.
+- **Subagents have their own rollouts.** Their inherited instructions are not
+  human input; each child contributes only its own timeline.
 - **Human input is mixed with injected context.** Depending on the CLI version a
   hand-typed message shows up as `event_msg`/`user_message`, or only as
   `response_item`/`message` with `role == "user"` -- the same channel the app
@@ -36,12 +36,15 @@ import glob
 import json
 import os
 import re
+from itertools import chain
 
 from . import claude
+from .text import strip_host_text, is_background_prompt
 
 NAME = 'codex'
 # 2 = every event carries the directories it worked in.
-# 4 = reject relative directory hints; decode JSON tool arguments first.
+# 3 = Cindy text cleanup, completed user items, child/background classification.
+# 4 = only absolute workdir literals are evidence; decode JSON arguments first.
 PARSE_VERSION = 4
 DEFAULT_ROOT = os.path.expanduser(os.environ.get('CODEX_HOME') or '~/.codex')
 
@@ -122,7 +125,10 @@ def _is_injected(text):
 
 
 def _clean(text):
-    if not isinstance(text, str) or _is_injected(text):
+    if not isinstance(text, str):
+        return None
+    text = strip_host_text(text)
+    if _is_injected(text) or is_background_prompt(text):
         return None
     return ' '.join(text.split()) or None
 
@@ -173,7 +179,7 @@ def session_dirs(path):
                 if ev.get('type') not in ('session_meta', 'turn_context'):
                     continue
                 payload = ev.get('payload') or {}
-                roots = payload.get('workspace_roots') or []
+                roots = (payload.get('workspace_roots') or []) + (payload.get('runtime_workspace_roots') or [])
                 dirs = [d for d in [payload.get('cwd'), *roots] if isinstance(d, str) and d]
                 if dirs:
                     return dirs
@@ -195,11 +201,38 @@ def iter_sessions(root, root_dir, prefix):
         for jf in glob.glob(os.path.join(root, sub, '**', '*.jsonl'), recursive=True):
             by_name[os.path.basename(jf)] = jf
     for _, jf in sorted(by_name.items()):
-        for d in session_dirs(jf):
+        for d in chain(session_dirs(jf), work_dirs(jf, root_dir)):
             project = project_for(d, root_dir, prefix)
             if project is not None:
                 yield jf, project, False
                 break
+
+
+def work_dirs(path, root_dir):
+    """Explicit directory evidence also finds work launched in a Cindy dialogue.
+
+    Most unrelated lines need no JSON decoding. Reads and tool output are never
+    evidence that work belongs to a repository.
+    """
+    needle = os.path.basename(os.path.normpath(root_dir))
+    with open(path, errors='replace') as f:
+        for line in f:
+            if needle not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            payload = ev.get('payload') or {}
+            if ev.get('type') in ('session_meta', 'turn_context'):
+                for d in [payload.get('cwd'), *(payload.get('workspace_roots') or []),
+                          *(payload.get('runtime_workspace_roots') or [])]:
+                    if isinstance(d, str):
+                        yield d
+            elif ev.get('type') == 'response_item' and payload.get('type') in ('custom_tool_call', 'function_call'):
+                ref = call_dir(payload.get('input') or payload.get('arguments'))
+                if ref:
+                    yield ref
 
 
 def parse(path, is_subagent=False):
@@ -212,6 +245,9 @@ def parse(path, is_subagent=False):
     seen_model = False    # turns recorded before the first turn_context get its model
     prev_total = None
     turn = 0
+    background = False
+    auxiliary = False
+    child_started = None
 
     def dir_idx(d):
         """Intern a directory into `dirs`; -1 when there is none."""
@@ -235,11 +271,22 @@ def parse(path, is_subagent=False):
             ptype = payload.get('type')
 
             if typ in ('session_meta', 'turn_context'):
-                roots = payload.get('workspace_roots') or []
+                roots = (payload.get('workspace_roots') or []) + (payload.get('runtime_workspace_roots') or [])
                 for d in [payload.get('cwd'), *roots]:
                     if isinstance(d, str) and d:
                         cwd = d
                         break
+            if typ == 'session_meta':
+                source = payload.get('source')
+                child = source.get('subagent') if isinstance(source, dict) else None
+                is_subagent = is_subagent or bool(child) or bool(payload.get('parent_thread_id'))
+                if is_subagent:
+                    child_started = payload.get('timestamp') or child_started
+                if isinstance(child, dict) and child.get('other') == 'guardian':
+                    background = True
+            # Forks can replay parent history with its original timestamps.
+            if child_started and ts < child_started:
+                continue
             ref = None
             if ptype == 'custom_tool_call':
                 ref = call_dir(payload.get('input'))
@@ -254,10 +301,17 @@ def parse(path, is_subagent=False):
                         rec[2] = model
 
             text, channel = None, None
+            raw_text = None
             if typ == 'event_msg' and ptype == 'user_message':
-                text, channel = _clean(payload.get('message')), 'user_message'
+                raw_text, channel = payload.get('message'), 'user_message'
+            elif typ == 'event_msg' and ptype == 'item_completed' and (payload.get('item') or {}).get('type') == 'UserMessage':
+                raw_text, channel = _message_text(payload['item']), 'user_message'
             elif typ == 'response_item' and ptype == 'message' and payload.get('role') == 'user':
-                text, channel = _clean(_message_text(payload)), 'response_item'
+                raw_text, channel = _message_text(payload), 'response_item'
+            if raw_text is not None:
+                auxiliary = auxiliary or is_background_prompt(raw_text)
+                if not is_subagent:
+                    text = _clean(raw_text)
 
             if text is not None:
                 candidates.append((len(events), channel, ts, text))
@@ -281,9 +335,8 @@ def parse(path, is_subagent=False):
                 if not (inp or out):
                     continue
                 turn += 1
-                # No request id in the format: path + turn number is stable
-                # across runs and unique across sessions.
-                usage.append([f'{path}#{turn}', ts, model, inp - cached, out, 0, 0, cached])
+                # The rollout filename survives moves between homes/archives.
+                usage.append([f'codex:{os.path.basename(path)}#{turn}', ts, model, inp - cached, out, 0, 0, cached])
 
     # Older rollouts record a hand-typed message twice -- once as a
     # user_message event and once as the response_item that went to the model;
@@ -298,4 +351,5 @@ def parse(path, is_subagent=False):
         seen.add((ts, text))
         events[i][1], events[i][2] = True, text
 
-    return {'events': events, 'usage': usage, 'dirs': dirs}
+    return {'events': events, 'usage': usage, 'dirs': dirs,
+            'background': background or (auxiliary and not candidates)}

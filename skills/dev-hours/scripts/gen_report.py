@@ -141,7 +141,9 @@ def _agent_kind(model):
     return 'other'
 
 
-def _agent_name(model, lang):
+def _agent_name(model, lang, sources=None):
+    if sources:
+        return " · ".join(t(f'r.agent.{source}', lang) for source in sorted(sources))
     return t(f'r.agent.{_agent_kind(model)}', lang)
 
 
@@ -194,6 +196,7 @@ def render(data, summaries, lang=None):
             for m, mv in v.get('models', {}).items():
                 for k in ('requests', 'input', 'output', 'cache_write_5m', 'cache_write_1h', 'cache_read'):
                     model[m][k] += mv[k]
+                model[m].setdefault('sources', set()).update(mv.get('sources', []))
                 if mv['cost_usd'] is not None:
                     model[m]['cost'] += mv['cost_usd']
                 else:
@@ -272,7 +275,7 @@ def render(data, summaries, lang=None):
         v = model[m]
         cost = (f'<span class="warn">{t("r.noprice", lang)}</span>' if v.get('no_price')
                 else f'{sym}{v["cost"]:,.0f}')
-        model_rows += (f'<tr><td>{_agent_name(m, lang)}</td><th scope="row">{html.escape(m)}</th>'
+        model_rows += (f'<tr><td>{_agent_name(m, lang, v.get("sources"))}</td><th scope="row">{html.escape(m)}</th>'
                        f'<td class="n">{int(v["requests"]):,}</td><td class="n">{_fmt_tok(v["input"])}</td>'
                        f'<td class="n">{_fmt_tok(v["output"])}</td>'
                        f'<td class="n">{_fmt_tok(v["cache_write_5m"]+v["cache_write_1h"])}</td>'
@@ -313,7 +316,7 @@ def render(data, summaries, lang=None):
         for p in sorted(projs, key=lambda p: -(projs[p]['agent_hours'] + projs[p]['user_hours'])):
             v = projs[p]
             models = ' · '.join(
-                f'{_agent_name(m, lang)} / {html.escape(m)} '
+                f"{_agent_name(m, lang, mv.get('sources'))} / {html.escape(m)} "
                 f'{int(mv["requests"])}req/out {_fmt_tok(mv["output"])}/'
                 + (f'{sym}{mv["cost_usd"]:.0f}' if mv['cost_usd'] is not None
                    else f'<span class="warn">{t("r.noprice", lang)}</span>')

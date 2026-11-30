@@ -22,6 +22,10 @@ STRINGS = {
               '每条消息保底按 {typing}s/字 估算打字时间)',
     },
     'con.header.pricing': {'en': 'Pricing source: {src}', 'zh': '定价来源: {src}'},
+    'con.header.source': {
+        'en': '{source}: {root} ({sessions} sessions, {excluded_background} background excluded)',
+        'zh': '{source}: {root}（{sessions} 个会话，已排除 {excluded_background} 个后台辅助会话）',
+    },
     'con.header.outside': {
         'en': 'Excluded: {h:.1f}h ({n} message(s)) spent in repositories outside this '
               'workspace -- that work belongs to whatever it was on (--keep-outside-work counts it)',
@@ -201,6 +205,7 @@ STRINGS = {
     'r.dedup': {'en': 'dedup', 'zh': '去重'},
     'r.noprice': {'en': 'no price', 'zh': '无定价'},
     'r.agent.claude': {'en': 'Claude Code', 'zh': 'Claude Code'},
+    'r.agent.pi': {'en': 'Pi', 'zh': 'Pi'},
     'r.agent.codex': {'en': 'Codex', 'zh': 'Codex'},
     'r.agent.other': {'en': 'Other', 'zh': '其他'},
     'r.footnote.dedup': {

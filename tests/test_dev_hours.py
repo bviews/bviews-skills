@@ -329,7 +329,8 @@ class CodexTest(DevHoursTest):
         # Codex never writes cache
         self.assertEqual(day['models']['gpt-5.4'],
                          {'requests': 3, 'input': 30, 'output': 300, 'cache_write_5m': 0,
-                          'cache_write_1h': 0, 'cache_read': 3000, 'cost_usd': None})
+                          'cache_write_1h': 0, 'cache_read': 3000, 'cost_usd': None,
+                          'sources': ['codex']})
 
     def test_project_comes_from_the_cwd_not_the_path(self):
         self.rollout('rollout-root.jsonl', [
@@ -759,7 +760,8 @@ class CodexInjectionTest(Fixture):
             cx_user(ts(seconds=10), self.DELTA),
             cx_tokens(ts(minutes=2), 1110),
         ])
-        day = self.run_cli()['days']['2026-03-02']['api']
+        self.assertEqual(self.run_cli()['days'], {})
+        day = self.run_cli('--include-background')['days']['2026-03-02']['api']
         self.assertEqual(day['prompts'], [])
         self.assertEqual(day['user_hours'], 0)
 
